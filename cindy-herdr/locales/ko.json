@@ -1,7 +1,7 @@
 {
   "name": "Herdr 콘솔",
-  "description": "로컬 Herdr와 tmux를 제어하고 저장된 SSH 머신의 상태와 터미널 출력을 확인합니다. 머신별로 blocked/done 알림을 켜고 기존 자동화 실행을 별도로 허용할 수 있습니다. 원격 연결은 읽기 전용입니다. 원격 입력과 머신 관리에는 herdr-bridge를 사용하세요.",
-  "whenToUse": "로컬 또는 저장된 원격 머신의 Herdr 에이전트 상태와 창 출력을 확인하거나 최근 원격 상태 변화를 조회하고, 알림을 설정하거나 로컬 Herdr와 tmux를 제어할 때 사용합니다.",
+  "description": "로컬 Herdr와 tmux를 제어하고 머신별 읽기 전용 패널에서 저장된 SSH 머신을 확인합니다. 머신별 blocked/done 알림, 설정한 자동화 실행, 선택적 실시간 이벤트를 허용할 수 있습니다. 원격 입력과 머신 관리에는 herdr-bridge를 사용하세요.",
+  "whenToUse": "로컬 또는 저장된 원격 머신의 Herdr 에이전트와 분할 창을 확인하거나 최근 원격 상태 변화를 조회하고, 머신별 알림 또는 실시간 이벤트를 설정하거나 로컬 Herdr와 tmux를 제어할 때 사용합니다.",
   "tools": {
     "herdr_machines": {
       "description": "활성화된 원격 프로필의 ID, 이름, 세션 및 마지막 확인 상태를 표시합니다. 원격으로 연결하지 않습니다. unknown은 미확인 상태입니다. machine에는 ID를 사용하세요."

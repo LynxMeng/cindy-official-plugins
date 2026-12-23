@@ -1625,8 +1625,8 @@ const machinePanel = window.HerdrMachinePanel && window.HerdrMachineStrings && w
   remoteDetail: $('#remote-detail'), remoteTitle: $('#remote-title'), remoteHint: $('#remote-hint'),
   remoteOutput: $('#remote-output'), remoteClose: $('#remote-close')
 });
+$('#refresh').addEventListener('click', function () { refresh(); });
 $('#refresh').addEventListener('click', function () {
-  refresh();
   if (view === 'herdr') machinePanel?.refreshWatched();
 });
 $('#detail-close').addEventListener('click', closeDetail);

@@ -85,6 +85,9 @@ test('panel translates only known read-only actions and preserves all selector c
   const id = {machineId:'A',sessionId:'session',binding:'binding'};
   const snap=await h.box.handlePanelRequest({action:'machineRefresh', ...id, watchedOnly:true});
   assert.equal(snap.machine,'A'); assert.equal(snap.binding,id.binding);
+  const cached=await h.box.handlePanelRequest({action:'machineCached', ...id});
+  assert.equal(cached.binding,id.binding);
+  assert.equal(h.calls.at(-1).method,'herdr/watch-cache');
   const r=await h.box.handlePanelRequest({action:'machineReadPane', ...id, paneId:'p1',terminalId:'t1',text:'not-sent'});
   assert.equal(r.machine,'A');
   const last=h.calls.at(-1);
@@ -92,4 +95,95 @@ test('panel translates only known read-only actions and preserves all selector c
   assert.equal(last.params.terminal_id,'t1');
   assert.equal(last.params.session,'session');
   assert.ok(!('text' in last.params));
+});
+
+test('worker bridge entry requires a separate current grant and an auth failure stops snapshot fallback', async t => {
+  // Use the actual worker dispatch/poller and injected read-only transports.
+  // Neither OpenSSH nor a user profile is opened by this test.
+  const { createRequire } = await import('node:module');
+  const { EventEmitter } = await import('node:events');
+  const url = new URL('../cindy-herdr/node/worker.cjs', import.meta.url);
+  const real = createRequire(url);
+  const { MachineError } = real('./remote-cli.cjs');
+  const input=new EventEmitter(), proc=new EventEmitter(), pending=new Map();
+  const profile={id:'test',session:'suite',binding:'B',enabled:true,target:'fixture.example.test',label:'Fake'};
+  const identity={machine:'test',session:'suite',binding:'B'};
+  let bridge, invalidated, reads=0, serial=0, now=Date.now(), huge=false;
+  class Clock extends Date { static now() { return now; } }
+  const reconciles=[], stops=[];
+  proc.stdout = {write: line => { const msg=JSON.parse(line); pending.get(msg.id)?.(msg); }};
+  const fakeCli = {
+    boundProfile: async p => {
+      if (p.machine!==identity.machine || p.binding!==identity.binding || p.session!==identity.session) throw new MachineError('MACHINE_NOT_FOUND');
+      return profile;
+    },
+    machines:async()=>({machines:[profile]}),
+    snapshot:async(params, options)=>{
+      assert.equal(options.bound,true); assert.deepEqual({machine:params.machine,session:params.session,binding:params.binding}, identity);
+      reads++; return {...identity,truncated:false,snapshot:{workspaces:[{workspace_id:'w1',label:huge ? 'A'.repeat(129*1024) : 'demo'}],
+        tabs:[], agents:[],panes:[{pane_id:'w1:p1',terminal_id:'T',agent_status:'working',cwd:'/private-path',terminal_title:'private-title',text:'private-screen'}]}};
+    },
+    read:async()=>{throw Error('unexpected remote screen request');},
+    close(){}
+  };
+  const modules = {
+    './remote-bridge.cjs':{bridgeAvailable:()=>true,createRemoteBridges: hooks => {
+      bridge=hooks;
+      return {reconcile:(...a)=>reconciles.push(a),stop:id=>stops.push(id),close(){}};
+    }},
+    './remote-cli.cjs':{MachineError,createRemoteCli:(_timeout,onInvalidated)=>{invalidated=onInvalidated;return fakeCli;}},
+    'node:readline':{createInterface:()=>input}
+  };
+  vm.runInNewContext(readFileSync(url,'utf8'), {require: key=> modules[key] || real(key),
+    process:proc, setTimeout,clearTimeout, Date:Clock, AbortController, Buffer});
+  t.after(()=>input.emit('close'));
+  function rpc(method, params) {
+    const id=++serial;
+    return new Promise(resolve=>{pending.set(id,msg=>{pending.delete(id);resolve(msg);});input.emit('line',JSON.stringify({id,method,params}));});
+  }
+  const set = patch => rpc('herdr/watch-set',{...identity,enabled:true,...patch});
+  const refresh = (watchedOnly = false) => rpc('herdr/watch-snapshot',{...identity,watchedOnly});
+  const cache = () => rpc('herdr/watch-cache',identity);
+  assert.equal((await cache()).result,null);
+  const manual = (await refresh()).result;
+  assert.ok(manual.version > 0);
+  assert.equal((await cache()).result,null); // manual inspection alone never grants background cache
+  await set({});
+  const watched = (await refresh()).result;
+  assert.equal(reconciles.length,0);
+  const beforeCache = reads;
+  const found = (await cache()).result;
+  assert.equal(reads,beforeCache);
+  assert.equal(found.version,watched.version);
+  assert.ok(found.version>manual.version);
+  assert.equal(found.capturedAt,now);
+  assert.equal(found.snapshot.panes[0].agent_status,'working');
+  assert.doesNotMatch(JSON.stringify(found), /private-/);
+  const catalog = await rpc('herdr/watch-profiles',{});
+  assert.equal(catalog.result.machines[0].watch.snapshotVersion,found.version);
+  assert.equal((await rpc('herdr/watch-cache',{...identity,binding:'other'})).error.message,'MACHINE_NOT_FOUND');
+  now+=300_001;
+  assert.equal((await cache()).result,null);
+  huge=true;
+  await refresh();
+  assert.equal((await cache()).result,null); // capped per machine
+  huge=false;
+  await set({realtime:true}); await refresh(); assert.equal(reconciles.length,1);
+  assert.deepEqual(reconciles[0].slice(0,3),['test','suite','B']);
+  assert.equal((await bridge.resolveProfile('test','suite','wrong')),null);
+  bridge.onStatus('test','suite','B','polling','MACHINE_HOST_KEY');
+  const n=reads;
+  assert.equal((await refresh(true)).error.message,'MACHINE_HOST_KEY');
+  assert.equal(reads,n);
+  assert.equal((await refresh(false)).result.binding,'B'); assert.ok(reads>n);
+  invalidated('test');  // catalog detected delete/rebind
+  assert.equal((await cache()).result,null);
+  assert.equal(await bridge.resolveProfile('test','suite','B'),null);
+  await set({});
+  await refresh();
+  assert.ok((await cache()).result.version>found.version);
+  await set({enabled:false});
+  assert.equal((await cache()).result,null);
+  assert.equal(await bridge.resolveProfile('test','suite','B'),null);
+  assert.ok(stops.includes('test'));
 });

@@ -1,7 +1,7 @@
 {
   "name": "Herdr 控制台",
-  "description": "操作本机 Herdr 和 tmux，查看已保存 SSH 机器的状态和终端画面。可按机器开启 blocked/done 通知，并单独允许唤醒已有自动化。远程只读；远程输入和机器管理请用 herdr-bridge。",
-  "whenToUse": "查看本机或已保存远端的 Herdr agent 状态与分屏画面，查询近期远程变化，设置通知，或操作本机 Herdr 与 tmux。",
+  "description": "操作本机 Herdr 和 tmux，在多机分组面板只读查看已保存 SSH 机器的状态与终端。支持逐机开启 blocked/done 通知、唤醒已配置自动化及可选实时事件。远程输入和机器管理请用 herdr-bridge。",
+  "whenToUse": "查看本机或已保存远端的 Herdr agent 状态与分屏画面，查询近期远程变化，设置逐机通知或可选实时事件，或操作本机 Herdr 与 tmux。",
   "tools": {
     "herdr_machines": {
       "description": "列出 Herdr 已启用的远程机器档案（ID、标签、会话、最近观测状态）。不连接远端，unknown 表示尚无观测。请用 ID 指定 machine。"

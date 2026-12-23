@@ -5,8 +5,8 @@
   "name": "Herdr 控制台",
   "author": "joei4cm",
   "icon": "assets/icon.png",
-  "description": "控制本机 Herdr 和 tmux；通过 Herdr 已保存档案只读观察远程状态和终端。可逐机开启 blocked/done 通知和已有自动化；远程写入请用 herdr-bridge。",
-  "whenToUse": "查看本机或远程 Herdr 状态、读取已授权机器的近期状态变化、设置逐机通知，或操作本机 Herdr / tmux。",
+  "description": "操作本机 Herdr 和 tmux，在多机分组面板只读查看已保存 SSH 机器的状态与终端。支持逐机开启 blocked/done 通知、唤醒已配置自动化及可选实时事件。远程输入和机器管理请用 herdr-bridge。",
+  "whenToUse": "查看本机或已保存远端的 Herdr agent 状态与分屏画面，查询近期远程变化，设置逐机通知或可选实时事件，或操作本机 Herdr 与 tmux。",
   "version": "0.1.115",
   "kind": "chip",
   "entry": "main.js",
@@ -617,5 +617,5 @@
     "ja": "locales/ja.json",
     "ko": "locales/ko.json"
   },
-  "releaseNotes": "支持逐机授权远程 blocked/done 通知和已配置自动化。远程保持只读，监听默认关闭。"
+  "releaseNotes": "多机分组面板支持只读查看远端、逐机授权 blocked/done 通知及已配置自动化；可选实时事件通道在不兼容时回退快照轮询。后台监听和实时模式默认关闭。"
 }

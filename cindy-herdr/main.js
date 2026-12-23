@@ -735,7 +735,12 @@ async function triggerAutomation(receipt) {
 // --- Tool implementations ------------------------------------------------
 
 // Codes cross the Node bridge. Keep SSH stderr and private profile details out of tool replies.
+const remoteStatusText = {
+  en: {blocked:'needs attention',done:'finished'}, 'zh-CN': {blocked:'需要处理',done:'已完成'},
+  ja: {blocked:'確認が必要',done:'完了'}, ko: {blocked:'확인 필요',done:'완료'}
+};
 const machineMessages = {
+  MACHINE_BRIDGE_UNAVAILABLE: ['Live events are unavailable in this worker; use polling.', '此工作进程不支持实时事件，请使用轮询。', 'この環境ではリアルタイムイベントを利用できません。ポーリングを使用してください。', '이 환경에서는 실시간 이벤트를 사용할 수 없습니다. 폴링을 사용하세요.'],
   MACHINE_NOT_SUPPORTED: ['Only state and read accept a remote machine.', '仅状态和读屏工具支持远程机器。', 'リモート対応は状態取得と画面の読み取りのみです。', '원격에서는 상태 및 화면 조회만 가능합니다.'],
   MACHINE_NOT_FOUND: ['Unknown or disabled machine. Refresh herdr_machines.', '机器不存在或已禁用，请刷新 herdr_machines。', 'マシンが不明か無効です。herdr_machines を更新してください。', '없거나 비활성화된 컴퓨터입니다. herdr_machines를 새로 고치세요.'],
   MACHINE_AMBIGUOUS: ['Duplicate label. Use a profile ID from herdr_machines.', '标签重名，请使用 herdr_machines 返回的档案 ID。', '同名のマシンがあります。herdr_machines の ID を指定してください。', '이름이 중복됩니다. herdr_machines의 ID를 사용하세요.'],
@@ -782,7 +787,8 @@ function formatState(raw, workspaceId, remote) {
   const panes = (snapshot.panes || []).filter(inWorkspace);
   const agents = (snapshot.agents || []).filter(inWorkspace);
   return {
-    ...(remote ? { machine: raw.machine, session: raw.session, truncated: raw.truncated, ...(raw.binding ? { binding: raw.binding } : {}) } : {}),
+    ...(remote ? { machine: raw.machine, session: raw.session, truncated: raw.truncated, ...(raw.binding ? { binding: raw.binding } : {}),
+      ...(raw.version ? { version: raw.version } : {}), ...(raw.capturedAt !== undefined ? { capturedAt: raw.capturedAt } : {}) } : {}),
     focused: snapshot.focused && inWorkspace(snapshot.focused) ? snapshot.focused : undefined,
     workspaces: workspaces.map(function (workspace) {
       return {
@@ -1309,8 +1315,12 @@ async function handlePanelRequest(request) {
   }
   const action = request.action;
   if (action === 'machineProfiles') return remoteRequest('herdr/watch-profiles', {});
-  if (action === 'machineRefresh' || action === 'machineReadPane') {
+  if (action === 'machineRefresh' || action === 'machineReadPane' || action === 'machineCached') {
     const id = { machine: request.machineId, session: request.sessionId, binding: request.binding };
+    if (action === 'machineCached') {
+      const cached = await remoteRequest('herdr/watch-cache', id);
+      return cached ? formatState(cached, undefined, true) : null;
+    }
     if (action === 'machineReadPane') return remoteRequest('herdr/watch-read', {
       ...id, pane_id: request.paneId, terminal_id: request.terminalId, lines: request.lines
     });
@@ -1318,7 +1328,7 @@ async function handlePanelRequest(request) {
   }
   if (action === 'machineWatchSet') {
     return remoteRequest('herdr/watch-set', { machine: request.machineId, session: request.sessionId,
-      binding: request.binding, enabled: request.enabled, automation: request.automation });
+      binding: request.binding, enabled: request.enabled, automation: request.automation, realtime: request.realtime });
   }
   if (hasRemoteIdentity(request) || hasRemoteIdentity(request.params)) throw new Error(machineMessage('MACHINE_NOT_SUPPORTED'));
   if (action === 'state') return panelState();
@@ -1462,7 +1472,7 @@ cindy.onHostMessage(async function (msg) {
         const display = v => String(v || '').replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, 48);
         const summary = report.changes.slice(0, 3).map(row => [
           display(row.workspaceLabel || row.workspace_id), display(row.agentLabel || row.terminal_id || row.pane_id),
-          row.kind === 'blocked' ? runtime.notifyBlocked : runtime.notifyDone
+          (remoteStatusText[machineLanguage] || remoteStatusText.en)[row.kind === 'blocked' ? 'blocked' : 'done']
         ].filter(Boolean).join(' · ')).join('; ');
         const text = 'Herdr · ' + display(report.changes[0].machineLabel || report.changes[0].machine)
           + ': ' + summary + (report.changes.length > 3 ? ' (+' + (report.changes.length - 3) + ')' : '');

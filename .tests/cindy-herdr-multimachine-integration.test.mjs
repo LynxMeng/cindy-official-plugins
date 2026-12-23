@@ -40,7 +40,25 @@ function isolatedCLI() {
   } else respond();
 }
 
-async function harness(t) {
+// This preload is passed only to a child of this test. Synthetic identity and
+// a stand-in local Node child make both stop paths testable on CI with no SSH
+// client, user home, account data or network. Never delegate an SSH command.
+function fakeBridgeBoundary() {
+  const cp = require('node:child_process'), fs = require('node:fs'), os = require('node:os');
+  const spawn = cp.spawn, access = fs.accessSync;
+  os.userInfo = () => ({ homedir: __dirname });
+  fs.accessSync = (file, ...args) => file === '/usr/bin/ssh' ? undefined : access(file, ...args);
+  cp.spawn = (name, argv, options) => {
+    if (name === 'herdr') return spawn(name, argv, options);
+    if (name !== '/usr/bin/ssh') throw Error('unexpected executable in bridge test');
+    fs.appendFileSync(__dirname + '/bridge-calls', argv.at(-1).endsWith(' --check') ? 'check\n' : 'stream\n');
+    const cfg = JSON.parse(fs.readFileSync(__dirname + '/fixture.json'));
+    return spawn(process.execPath, ['-e', 'process.stderr.write(process.argv[1]); process.exitCode = 1;',
+      cfg.bridgeError || 'Host key verification failed'], { ...options, env: {}, cwd: __dirname });
+  };
+}
+
+async function harness(t, { fakeBridge = false } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'cindy-multiple-fixture-'));
   const file = key => path.join(dir, key);
   const config = {
@@ -54,7 +72,14 @@ async function harness(t) {
   writeFileSync(file('herdr'), '#!' + process.execPath + '\n(' + isolatedCLI + ')()', { mode: 0o700 });
   const calls = () => existsSync(file('calls.jsonl'))
     ? readFileSync(file('calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
-  const worker = spawn(process.execPath, [path.join(plugin, 'node/worker.cjs')], {
+  const nodeArgs = [];
+  if (fakeBridge) {
+    const preload = file('fake-bridge.cjs');
+    writeFileSync(preload, '(' + fakeBridgeBoundary + ')()');
+    nodeArgs.push('--require', preload);
+  }
+  const bridgeCalls = () => existsSync(file('bridge-calls')) ? readFileSync(file('bridge-calls'), 'utf8').trim().split('\n') : [];
+  const worker = spawn(process.execPath, [...nodeArgs, path.join(plugin, 'node/worker.cjs')], {
     stdio: ['pipe', 'pipe', 'ignore'],
     env: { PATH: dir, HOME: dir, HERDR_SOCKET_PATH: file('not-a-socket') }
   });
@@ -127,7 +152,7 @@ async function harness(t) {
     assert.ok(existsSync(file('started')), 'fixture started its held snapshot');
   };
   const release = () => writeFileSync(file('release'), '1');
-  return { config, save, calls, panel, tool, request, nodeCalls, hostCalls, awaitStart, release };
+  return { config, save, calls, panel, tool, request, nodeCalls, hostCalls, awaitStart, release, bridgeCalls };
 }
 
 const identity = row => ({ machineId: row.id, sessionId: row.session, binding: row.binding });
@@ -251,4 +276,37 @@ test('revoking authorization while a worker snapshot is outstanding emits no lat
   }
   assert.equal((await app.tool('herdr_remote_changes')).result.changes.length, 0);
   assert.equal(ok(await app.panel('machineProfiles')).machines.find(m => m.id === 'east').watch.enabled, false);
+});
+
+test('bridge authentication and host-key errors independently stop automatic snapshot and bridge retries', opts, async t => {
+  const app = await harness(t, { fakeBridge: true });
+  const rows = ok(await app.panel('machineProfiles')).machines;
+  assert.ok(rows.every(row => row.bridgeAvailable), 'local test transport can be selected');
+  for (const [machine, diagnostic, state, code] of [
+    ['east', 'Host key verification failed', 'host_key', 'MACHINE_HOST_KEY'],
+    ['west', 'Permission denied (publickey)', 'auth_required', 'MACHINE_AUTH_REQUIRED']
+  ]) {
+    const key = identity(rows.find(row => row.id === machine));
+    app.config.bridgeError = diagnostic;
+    app.save();
+    const before = app.bridgeCalls().length;
+    ok(await app.panel('machineWatchSet', { ...key, enabled: true, realtime: true }));
+    const until = Date.now() + 4000;
+    let watch;
+    do {
+      watch = ok(await app.panel('machineProfiles')).machines.find(row => row.id === machine).watch;
+      if (watch.state === state) break;
+      await new Promise(r => setTimeout(r, 10));
+    } while (Date.now() < until);
+    assert.equal(watch.state, state);
+    assert.equal(watch.transportCode, code);
+    assert.equal(watch.nextPollAt, null);
+    assert.deepEqual(app.bridgeCalls().slice(before), ['check'], 'no stream opened after failed handshake');
+    const count = remoteCalls(app).length;
+    const backgroundRefresh = await app.panel('machineRefresh', { ...key, watchedOnly: true });
+    assert.equal(backgroundRefresh.ok, false);
+    assert.equal(remoteCalls(app).length, count, 'global/watch refresh cannot reattempt authentication');
+    assert.deepEqual(app.bridgeCalls().slice(before), ['check']);
+    ok(await app.panel('machineWatchSet', { ...key, enabled: false }));
+  }
 });

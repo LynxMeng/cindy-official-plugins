@@ -180,3 +180,101 @@ for (const lang of ['zh-CN','en','ja','ko']) test('machine UI follows host local
   assert.match(t.nodes['#local-machine'].textContent, new RegExp(words.local));
   assert.ok(row.textContent.includes(words.diagnostics)); assert.ok(row.textContent.includes(words.watch));
 });
+
+test('real-time transport is independently opt-in and unavailable bridges never expose a switch', async () => {
+  const t = await mount(), a = profile('a'), b = profile('b');
+  a.watch = b.watch = { enabled:true, automation:true, state:'online' };
+  a.bridgeAvailable = true;
+  await t.initial([a,b]);
+  const [ra,rb] = t.sections(); t.click(ra,'machine-heading'); t.click(rb,'machine-heading');
+  const rt = tagged(ra,'input')[2], blocked = tagged(rb,'input')[2];
+  assert.equal(rt.checked,false); assert.equal(rt.parent.hidden,false); assert.equal(blocked.parent.hidden,true);
+  assert.equal(t.req('machineWatchSet'),undefined);
+  blocked.checked = true; blocked.emit('change'); assert.equal(t.req('machineWatchSet'),undefined);
+  rt.checked = true; rt.emit('change');
+  const req = t.req('machineWatchSet','a');
+  assert.equal(req.enabled,true); assert.equal(req.realtime,true); assert.equal(req.automation,true);
+  await t.reply(req,{enabled:true,realtime:true,automation:true,state:'online',transport:'polling',transportCode:'MACHINE_INCOMPATIBLE'});
+  assert.match(css(ra,'machine-diag')[0].textContent,/Snapshot polling/);
+  assert.doesNotMatch(css(ra,'machine-diag')[0].textContent,/Live/);
+  assert.match(css(ra,'machine-diag')[0].textContent,/Incompatible version/);
+});
+
+const watched = (m, version, state = 'online') => ({ ...m, status: state, watch: {
+  enabled: true, state, snapshotVersion: version, lastSuccessAt: 1700000000000 + version * 1000
+} });
+const captured = (m, version, status = 'working', terminal = 't1') => {
+  const r = snapshot(m, terminal);
+  return { ...r, version, capturedAt: 1700000000000 + version * 1000,
+    panes: r.panes.map(p => ({ ...p, agent_status: status })) };
+};
+async function catalogTick(t, machines) {
+  t.timers[0]();
+  await tick();
+  await t.reply(t.req('machineProfiles'), { machines });
+}
+
+test('enabled watch updates pane metadata from cache only, without manual refresh or timestamp inflation', async () => {
+  const t = await mount(), a = profile('a'), b = profile('b');
+  await t.initial([watched(a, 1), b]);
+  assert.equal(t.pending.filter(r => r.action === 'machineCached').length, 1);
+  const [row] = t.sections(), request = t.req('machineCached','a');
+  assert.equal(request.sessionId, a.session); assert.equal(request.binding, a.binding);
+  t.click(row,'machine-heading');
+  await t.reply(request, captured(a,1));
+  assert.match(row.textContent, /working/);
+  const meta = css(row,'machine-meta')[0];
+  assert.ok(meta.textContent.includes(new Date(captured(a,1).capturedAt).toLocaleString('en')));
+  await catalogTick(t,[watched(a,1),b]); assert.equal(t.req('machineCached'), undefined);
+  await catalogTick(t,[watched(a,2),b]);
+  assert.match(meta.textContent,/last successful snapshot/);
+  await t.reply(t.req('machineCached','a'), captured(a,2,'blocked'));
+  assert.match(row.textContent,/blocked/); assert.doesNotMatch(meta.textContent,/last successful snapshot/);
+  assert.ok(meta.textContent.includes(new Date(captured(a,2).capturedAt).toLocaleString('en')));
+  await catalogTick(t,[watched(a,2,'offline'),b]); assert.match(row.textContent,/Offline/);
+  assert.match(meta.textContent,/last successful snapshot/); assert.match(row.textContent,/blocked/);
+  assert.equal(t.sent.filter(r => r.action === 'machineRefresh' || r.action === 'machineReadPane').length, 0);
+  assert.equal(t.sent.filter(r => r.machineId === 'b').length, 0);
+});
+
+test('a late cache cannot replace a manual snapshot, a revoked grant or a different terminal selection', async () => {
+  const t = await mount(), a = profile('a');
+  await t.initial([watched(a,1)]);
+  const [row] = t.sections(), first = t.req('machineCached');
+  t.click(row,'machine-heading'); t.click(row,'machine-action');
+  await t.reply(t.req('machineRefresh'),captured(a,2,'done'));
+  await t.reply(first,captured(a,1,'working'));
+  assert.match(row.textContent,/done/); assert.doesNotMatch(row.textContent,/working/);
+  t.click(row,'chip');
+  const oldRead = t.req('machineReadPane');
+  await catalogTick(t,[watched(a,3)]);
+  await t.reply(t.req('machineCached'),captured(a,3,'blocked','t2'));
+  assert.ok(t.nodes['#remote-detail'].hidden);
+  await t.reply(oldRead, { machine:a.id,session:a.session,binding:a.binding,pane_id:'w1:p1',terminal_id:'t1',text:'obsolete' });
+  assert.equal(t.nodes['#remote-output'].textContent,'');
+  await catalogTick(t,[watched(a,4)]);
+  const late = t.req('machineCached');
+  await catalogTick(t,[a]);
+  await t.reply(late,captured(a,4,'working'));
+  assert.match(row.textContent,/blocked/); assert.doesNotMatch(row.textContent,/working/);
+  await catalogTick(t,[watched(a,5)]);
+  const stale = t.req('machineCached');
+  await catalogTick(t,[{...watched(a,6),binding:'new'}]);
+  await t.reply(stale,captured(a,5,'working'));
+  assert.doesNotMatch(t.sections()[0].textContent,/working/);
+});
+
+test('cache misses and malformed/wrong-generation replies retain the original snapshot and do not fall back to SSH', async () => {
+  const t = await mount(), a = profile('a');
+  await t.initial([watched(a,1)]);
+  const [row] = t.sections();
+  t.click(row,'machine-heading');
+  await t.reply(t.req('machineCached'),captured(a,1,'done'));
+  for (const version of [2,3,4]) {
+    await catalogTick(t,[watched(a,version)]);
+    const value = version === 2 ? null : version === 3 ? { ...captured(a,version), session: 'different' } : captured(a,1);
+    await t.reply(t.req('machineCached'),value);
+    assert.match(row.textContent,/done/); assert.match(row.textContent,/last successful snapshot/);
+  }
+  assert.equal(t.sent.filter(r => r.action === 'machineRefresh' || r.action === 'machineReadPane').length, 0);
+});

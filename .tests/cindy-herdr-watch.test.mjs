@@ -208,3 +208,16 @@ test('stream bursts only hint/reconcile, respect observed cost and do not lose a
   assert.equal(f.delay(),10_000); f.use(()=>snap([agent('blocked',2)]));
   await f.advance(10_000); assert.deepEqual(f.kinds(),['blocked']); assert.equal(f.calls.length,3); m.close();
 });
+
+test('healthy stream keeps only quiet low-frequency polls, fallback shares checkpoint and cannot resume an auth stop', async () => {
+  const f=fixture(),m=f.manager; m.set({...grant(),foreground:true});
+  await f.observe([agent('working',3)]); assert.equal(f.delay(),5_000);
+  m.streaming('dev',true); assert.equal(f.delay(),60_000);
+  f.use(()=>snap([agent('blocked',4)])); m.hint('dev'); await f.advance(1000);
+  assert.deepEqual(f.kinds(),['blocked']); assert.equal(f.delay(),60_000);
+  await f.observe([agent('working',5)]); m.streaming('dev',false); assert.equal(f.delay(),5_000);
+  await f.observe([agent('done',6,6)]); m.streaming('dev',true);
+  await f.observe([agent('idle',6,6)]); assert.deepEqual(f.kinds(),['blocked','done']);
+  m.pause('dev','MACHINE_HOST_KEY'); m.streaming('dev',false); m.hint('dev');
+  assert.equal(m.status('dev').nextPollAt,null); m.close();
+});

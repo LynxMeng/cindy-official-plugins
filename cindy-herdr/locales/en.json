@@ -1,7 +1,7 @@
 {
   "name": "Herdr Console",
-  "description": "Control local Herdr and tmux. Read status and terminal output from saved SSH machines. Opt in per machine to receive blocked/done notifications or wake an existing automation. Remote access is read-only; use herdr-bridge for remote input and machine management.",
-  "whenToUse": "Inspect Herdr agents or pane output on a saved machine, review recent remote changes, configure notifications, or control local Herdr and tmux.",
+  "description": "Control local Herdr and tmux. View saved SSH machines in a grouped, read-only panel. Enable per-machine blocked/done notifications, existing automation wakeups and optional real-time events. Use herdr-bridge for remote input and machine management.",
+  "whenToUse": "View local or saved remote Herdr agents and pane output, review recent remote changes, configure per-machine notifications or optional live events, or control local Herdr and tmux.",
   "tools": {
     "herdr_machines": {
       "description": "List enabled remote Herdr profiles with ID, label, session and last observed status. No remote connections. Unknown means unobserved. Use the ID as machine."

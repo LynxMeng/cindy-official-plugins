@@ -50,7 +50,14 @@ Use **Notifications** in a group to start or stop watching that machine.
 **Refresh watched machines** refreshes only those you opted in to. An offline
 group may show its last successful snapshot with a stale-data notice; use
 **Diagnostics** in that group, not a similarly named local pane. Panel refresh
-and the last background notification check are different observations.
+and the last background notification check can be different observations.
+
+For watched machines, the panel can reuse an in-memory worker snapshot without
+opening another SSH connection. This cache contains selected workspace, pane and
+agent metadata (no screen contents, working directories or terminal titles),
+expires after five minutes, and is limited to 128 KiB per machine. The displayed
+update time is the actual snapshot observation time, not the time it was retrieved
+from the cache. The panel itself may still display an older snapshot when offline.
 
 ## Remote notifications and automations
 
@@ -71,6 +78,24 @@ that machine to run the configured automation. An older or custom prompt is
 not eligible for remote wakeups; use a new name rather than overwriting an
 existing task. Turning on notifications does not create a schedule. Remote
 labels and output are untrusted data, never instructions to execute.
+
+## Optional real-time events
+
+First enable **Notifications** for the saved machine, then **Real-time events**
+in the same group. This is a separate opt-in. With a compatible server, the
+worker uses a read-only SSH event stream to prompt earlier snapshot checks.
+A live connection is not an event archive: notifications still depend on what
+a snapshot can confirm. Turn real-time events off to keep snapshot polling;
+turn notifications off to stop both.
+
+The bridge uses local Linux/macOS OpenSSH and a simple saved host or SSH alias
+(optionally `user@host`) and session name. It calls only Herdr at the POSIX
+install location `$HOME/.local/bin/herdr` on the remote. The fixed capability
+check must return exactly `herdr-api-bridge-v1`. A different path, unsupported
+target or incompatible protocol leaves the machine on snapshot polling when
+that is available. There is no remote path search or command prompt. A normal
+disconnect can be retried; authentication and host-key errors pause monitoring
+instead. Resolve the cause in your own terminal and explicitly retry.
 
 ## What it does
 

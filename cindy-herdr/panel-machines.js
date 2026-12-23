@@ -2,7 +2,7 @@
 'use strict';
 window.HerdrMachinePanel = function (ui) {
   const rows = new Map();
-  let active = true, localOpen = true, catalogFlight, catalogVersion = 0;
+  let active = true, localOpen = true, catalogFlight, catalogVersion = 0, viewEpoch = 0;
   let localTime = null, localState = 'unknown';
   let selected = null, catalogOK = false, readVersion = 0;
   const element = (tag, cls) => {
@@ -20,6 +20,20 @@ window.HerdrMachinePanel = function (ui) {
   const matches = (m, r) => r && r.machine === m.id && r.session === m.session && r.binding === m.binding;
   const present = m => rows.get(m.id) === m;
   const actionable = m => active && catalogOK && present(m);
+  const validVersion = v => Number.isSafeInteger(v) && v > 0;
+  const validTimestamp = t => Number.isSafeInteger(t) && t > 0 && t <= 8640000000000000;
+  const validSnapshot = (m, r) => matches(m, r) && Array.isArray(r.panes) && Array.isArray(r.workspaces);
+  const readyCache = m => m.watch.enabled && validVersion(m.watch.snapshotVersion);
+  function applySnapshot(m, r) {
+    if (m.version && validVersion(r.version) && r.version < m.version) return false;
+    const time = validTimestamp(r.capturedAt) ? r.capturedAt : Date.now();
+    if (m.time && time < m.time && !validVersion(r.version)) return false;
+    m.snapshot = r;
+    m.time = time;
+    m.version = validVersion(r.version) ? r.version : null;
+    if (selected?.m === m && !paneIn(m, selected.p)) closeRemote();
+    return true;
+  }
   const paneIn = (m, p) => m.snapshot?.panes.some(row => row.pane_id === p.pane_id &&
     row.terminal_id === p.terminal_id && row.workspace_id === p.workspace_id);
   const root = ui.remoteRoot, heading = ui.localHeading, detail = ui.remoteDetail;
@@ -59,7 +73,7 @@ window.HerdrMachinePanel = function (ui) {
     const token = ++readVersion;
     ui.closeLocal();
     ui.lockComposer(true);
-    selected = { m, p };
+    selected = { m, p, version: m.version };
     detail.hidden = false;
     ui.remoteTitle.textContent = [m.label, m.session, p.label || p.title || p.pane_id].join(' · ');
     ui.remoteHint.textContent = words().readOnly;
@@ -89,6 +103,8 @@ window.HerdrMachinePanel = function (ui) {
     if (['MACHINE_NOT_FOUND', 'MACHINE_BUSY', 'MACHINE_TARGET_INVALID'].includes(e?.machineCode)) {
       m.snapshot = null;
       m.time = null;
+      m.version = null;
+      ++m.cacheToken;
       if (selected?.m === m) closeRemote();
       catalog();
     }
@@ -96,34 +112,62 @@ window.HerdrMachinePanel = function (ui) {
   }
   async function refreshOne(m, watchedOnly = false) {
     if (!actionable(m) || m.loading) return;
+    const token = ++m.cacheToken;
+    const current = () => actionable(m) && (!watchedOnly || m.watch.enabled && token === m.cacheToken);
     m.loading = true;
     draw(m);
     try {
       const r = await ui.request('machineRefresh', { ...identity(m), ...(watchedOnly ? { watchedOnly: true } : {}) });
-      if (!actionable(m)) return;
-      if (!matches(m, r) || !Array.isArray(r.panes) || !Array.isArray(r.workspaces)) {
+      if (!current()) return;
+      if (!validSnapshot(m, r)) {
         m.snapshot = null;
         m.time = null;
+        m.version = null;
         if (selected?.m === m) closeRemote();
         m.error = words().invalid;
         m.status = 'failed';
-      } else {
-        m.snapshot = r;
-        m.time = Date.now();
+      } else if (applySnapshot(m, r)) {
         m.error = '';
         m.status = 'online';
-        if (selected?.m === m && !paneIn(m, selected.p)) closeRemote();
       }
     } catch (e) {
-      if (actionable(m)) noteFailure(m, e);
+      if (current()) noteFailure(m, e);
     } finally {
       m.loading = false;
-      if (present(m)) draw(m, true);
+      if (present(m)) {
+        draw(m, true);
+        if (m.watch.enabled) catalog();
+      }
+    }
+  }
+  // Only a worker cache populated by an opted-in watch may update these rows.
+  // This route is deliberately not machineRefresh; timers never initiate SSH.
+  async function observeCache(m) {
+    if (!actionable(m) || !readyCache(m) || m.loading || m.saving || m.cacheFlight ||
+        (m.version && m.version >= m.watch.snapshotVersion)) return;
+    const wanted = m.watch.snapshotVersion, token = ++m.cacheToken, view = viewEpoch;
+    m.cacheFlight = true;
+    const current = () => actionable(m) && readyCache(m) && !m.loading && !m.saving &&
+      m.cacheToken === token && viewEpoch === view;
+    try {
+      const r = await ui.request('machineCached', identity(m));
+      if (!current() || !validSnapshot(m, r) || !validTimestamp(r.capturedAt) || !validVersion(r.version) ||
+          r.version < wanted || r.version < m.watch.snapshotVersion) return;
+      if (applySnapshot(m, r)) {
+        if (m.watch.state === 'online') { m.error = ''; m.status = 'online'; }
+        draw(m, true);
+      }
+    } catch {
+      // Cache may expire or be revoked; do not reconnect, erase the last known
+      // state, or treat a failed cache lookup as a fresh network observation.
+    } finally {
+      m.cacheFlight = false;
     }
   }
   async function changeWatch(m, flags) {
     if (!actionable(m) || m.saving) return;
     m.saving = true;
+    ++m.cacheToken;
     ++catalogVersion;
     draw(m);
     try {
@@ -137,11 +181,11 @@ window.HerdrMachinePanel = function (ui) {
     } finally {
       ++catalogVersion;
       m.saving = false;
-      if (present(m)) draw(m);
+      if (present(m)) { draw(m); observeCache(m); }
     }
   }
   function create(p) {
-    const m = { ...p, snapshot: null, time: null, error: '', open: false, loading: false,
+    const m = { ...p, snapshot: null, time: null, version: null, cacheToken: 0, cacheFlight: false, error: '', open: false, loading: false,
       saving: false, watch: p.watch || {}, box: element('section', 'machine') };
     const title = m.title = element('span', 'machine-title'), state = m.state = element('span', 'machine-status');
     const summary = m.summary = makeButton(() => {
@@ -149,6 +193,7 @@ window.HerdrMachinePanel = function (ui) {
       m.open = !m.open;
       if (!m.open && selected?.m === m) closeRemote();
       draw(m, true);
+      if (m.open) observeCache(m);
       // Expanding or changing tabs never grants SSH access or starts a watch.
     }, 'machine-heading');
     summary.append(title, state);
@@ -157,12 +202,19 @@ window.HerdrMachinePanel = function (ui) {
     const controls = element('div', 'machine-controls');
     m.refresh = makeButton(() => refreshOne(m));
     m.notifications = makeSwitch(enabled => changeWatch(m, { enabled, automation: false }));
-    m.automations = makeSwitch(automation => changeWatch(m, { enabled: true, automation }));
+    m.automations = makeSwitch(automation => changeWatch(m, {
+      enabled: true, automation, ...(m.bridgeAvailable ? { realtime: m.watch.realtime === true } : {})
+    }));
+    m.realtime = makeSwitch(realtime => {
+      if (m.bridgeAvailable === true && m.watch.enabled) {
+        changeWatch(m, { enabled: true, automation: m.watch.automation === true, realtime });
+      }
+    });
     m.diag = element('details', 'machine-diag');
     m.diagTitle = element('summary');
     m.diagBody = element('p', 'machine-meta');
     m.diag.append(m.diagTitle, m.diagBody);
-    controls.append(m.refresh, m.notifications.label, m.automations.label);
+    controls.append(m.refresh, m.notifications.label, m.automations.label, m.realtime.label);
     m.content = element('div');
     info.append(meta, controls, m.diag, m.content);
     m.box.append(summary, info);
@@ -195,8 +247,11 @@ window.HerdrMachinePanel = function (ui) {
   }
   function draw(m, content = false) {
     const t = words(), w = m.watch;
-    const watchState = w.enabled && ['offline', 'timeout', 'auth_required', 'host_key', 'incompatible'].includes(w.state);
-    const state = watchState ? w.state : (m.status || 'unknown');
+    const watchState = w.enabled && ['online', 'offline', 'timeout', 'auth_required', 'host_key', 'incompatible', 'invalid'].includes(w.state);
+    const state = m.error ? m.status : watchState ? w.state : (m.status || 'unknown');
+    const newerCache = readyCache(m) && (!m.version || m.version < w.snapshotVersion);
+    const newerCheck = w.enabled && validTimestamp(w.lastSuccessAt) && !!m.time && w.lastSuccessAt > m.time;
+    const stale = !catalogOK || state !== 'online' || newerCache || newerCheck;
     setText(m.title, m.duplicate ? m.label + ' · ' + m.id : m.label);
     m.title.title = m.label;
     m.summary.setAttribute('aria-expanded', String(m.open));
@@ -204,7 +259,7 @@ window.HerdrMachinePanel = function (ui) {
     m.info.hidden = !m.open;
     const time = stamp => new Date(stamp).toLocaleString(ui.language());
     setText(m.meta, [m.session, m.time ? t.lastSuccess + ': ' + time(m.time) : t.noData,
-      m.snapshot && (!catalogOK || state !== 'online') && t.stale,
+      m.snapshot && stale && t.stale,
       m.snapshot?.truncated && t.truncated].filter(Boolean).join(' · '));
     setText(m.refresh, t.refresh);
     m.refresh.setAttribute('aria-label', describe('refresh', m));
@@ -218,11 +273,17 @@ window.HerdrMachinePanel = function (ui) {
     switchView(m.notifications, 'watch', w.enabled);
     switchView(m.automations, 'automation', w.automation);
     m.automations.label.hidden = !w.enabled;
+    switchView(m.realtime, 'realtime', w.realtime);
+    m.realtime.label.hidden = !w.enabled || m.bridgeAvailable !== true;
+    m.realtime.box.disabled ||= m.realtime.label.hidden;
     setText(m.diagTitle, t.diagnostics);
     const watching = w.enabled && (t[recognized[w.state]] || t.failed);
-    setText(m.diagBody, [m.id, m.session, m.error, watching && t.watch + ': ' + watching,
+    const transport = w.enabled && w.realtime && ['connecting','live','polling'].includes(w.transport) && t[w.transport];
+    const code = w.realtime && /^MACHINE_[A-Z_]{1,40}$/.test(w.transportCode || '') && w.transportCode;
+    const transportIssue = code && (t[recognized[errors[code]]] || t.failed) + ' (' + code + ')';
+    setText(m.diagBody, [m.id, m.session, m.error, transport, transportIssue, watching && t.watch + ': ' + watching,
       w.lastSuccessAt && t.watchSuccess + ': ' + time(w.lastSuccessAt)].filter(Boolean).join(' · '));
-    if (selected?.m === m) ui.remoteHint.textContent = [t.readOnly, state !== 'online' && t.stale,
+    if (selected?.m === m) ui.remoteHint.textContent = [t.readOnly, (stale || selected.version !== m.version) && t.stale,
       selected.truncated && t.truncated].filter(Boolean).join(' · ');
     if (content) drawContent(m);
   }
@@ -263,10 +324,15 @@ window.HerdrMachinePanel = function (ui) {
         if (m && (m.binding !== p.binding || m.session !== p.session)) { remove(m); m = null; }
         if (!m) { m = create(p); rows.set(p.id, m); }
         m.label = p.label;
+        m.bridgeAvailable = p.bridgeAvailable === true;
         m.duplicate = labels.get(p.label) > 1;
-        if (!m.saving) m.watch = p.watch || {};
+        if (!m.saving) {
+          if (m.watch.enabled && !p.watch?.enabled) ++m.cacheToken;
+          m.watch = p.watch || {};
+        }
         if (!m.error) m.status = p.status;
         draw(m, recovering);
+        observeCache(m);
       }
       for (const m of rows.values()) if (!seen.has(m.id)) remove(m);
     } catch {
@@ -303,11 +369,12 @@ window.HerdrMachinePanel = function (ui) {
     refreshWatched() {
       catalog();
       for (const m of rows.values()) {
-        if (m.watch.enabled && !['auth_required', 'host_key'].includes(m.watch.state)) refreshOne(m, true);
+        if (m.watch.enabled && !['auth_required', 'host_key', 'incompatible'].includes(m.watch.state)) refreshOne(m, true);
       }
     },
     view(herdr) {
       active = herdr;
+      ++viewEpoch;
       ++catalogVersion;
       closeRemote();
       layout();

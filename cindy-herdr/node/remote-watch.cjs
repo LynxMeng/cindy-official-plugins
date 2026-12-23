@@ -131,7 +131,7 @@ function createRemoteWatch({ snapshot, onChanges, now = Date.now,
     e.timer?.unref?.();
   }
   function normalDelay(e) {
-    return Math.max(e.elapsed * 5, e.working ? (e.foreground ? FOREGROUND : BACKGROUND) : IDLE);
+    return Math.max(e.elapsed * 5, !e.streaming && e.working ? (e.foreground ? FOREGROUND : BACKGROUND) : IDLE);
   }
   function run(e) {
     if (!active(e)) return Promise.resolve(status(e.machine));
@@ -192,7 +192,7 @@ function createRemoteWatch({ snapshot, onChanges, now = Date.now,
     if (!e) {
       e = { machine, session, binding, label: label(machineLabel), foreground: foreground === true,
         timer: null, nextPollAt: null, flight: null, lastSuccessAt: null, baseline: new Map(),
-        finished: null, elapsed: 0, dirty: false, working: false, failures: 0, state: 'starting' };
+        finished: null, elapsed: 0, dirty: false, working: false, streaming: false, failures: 0, state: 'starting' };
       entries.set(machine, e); schedule(e, 0);
     } else {
       if (machineLabel !== undefined) e.label = label(machineLabel);
@@ -215,6 +215,16 @@ function createRemoteWatch({ snapshot, onChanges, now = Date.now,
     const at = e.finished === null ? now() : e.finished + Math.max(MIN_HINT, e.elapsed * 5);
     if (e.nextPollAt === null || e.nextPollAt > Math.max(now(), at)) schedule(e, Math.max(0, at - now()));
   }
+  function streaming(machine, enabled) {
+    const e = entries.get(machine);
+    if (!e || typeof enabled !== 'boolean' || e.streaming === enabled) return;
+    e.streaming = enabled;
+    // A verified, healthy subscription supplies fast hints; a slow independent
+    // snapshot is still needed to reconcile quietly lost events. Keep the same
+    // baseline across transport changes. Never resume an authentication stop.
+    if (e.state === 'online' && !e.flight && e.finished !== null)
+      schedule(e, Math.max(0, e.finished + normalDelay(e) - now()));
+  }
   function pause(machine, code) {
     const e = entries.get(machine), state = failure(code);
     if (e && stopped(state)) { e.state = state; clearPoll(e); stopFlight(e); }
@@ -224,6 +234,6 @@ function createRemoteWatch({ snapshot, onChanges, now = Date.now,
     closed = true;
     for (const machine of entries.keys()) remove(machine);
   }
-  return { set, status, refresh, hint, pause, remove, close };
+  return { set, status, refresh, hint, streaming, pause, remove, close };
 }
 module.exports = { createRemoteWatch };
