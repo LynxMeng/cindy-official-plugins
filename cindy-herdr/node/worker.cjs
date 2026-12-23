@@ -1158,7 +1158,41 @@ function revoke(id) {
   scheduleExpiry();
   watch.remove(id);
 }
-const remote = createRemoteCli(30000, revoke);
+// A profile binding outlives subscriptions. Version grants independently so
+// a stale view cannot restore a revoked subscription or undo a newer choice.
+const revisions = new Map();
+const remote = createRemoteCli(30000, id => {
+  revoke(id);
+  revisions.delete(id);
+});
+const visiblePanels = new Map();
+let presenceTimer;
+function syncPresence() {
+  clearTimeout(presenceTimer);
+  const now = Date.now();
+  for (const [id, until] of visiblePanels) if (until <= now) visiblePanels.delete(id);
+  for (const grant of grants.values()) {
+    if (watch.status(grant.machine).enabled) {
+      watch.set({ ...grant, enabled: true, foreground: visiblePanels.size > 0 });
+    }
+  }
+  if (visiblePanels.size) {
+    presenceTimer = setTimeout(syncPresence, Math.max(1, Math.min(...visiblePanels.values()) - now));
+    presenceTimer.unref();
+  }
+}
+function presence({ panelId, visible }) {
+  if (typeof panelId !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(panelId) || typeof visible !== 'boolean') return false;
+  if (!visible) visiblePanels.delete(panelId);
+  else if (visiblePanels.size < 64 || visiblePanels.has(panelId)) visiblePanels.set(panelId, Date.now() + 35000);
+  syncPresence();
+  return true;
+}
+function stopAllWatches() {
+  for (const id of new Set([...grants.keys(), ...pendingGrants.keys()])) revoke(id);
+  revisions.clear();
+  return { stopped: true };
+}
 function bridgeGrant(machine, session, binding) {
   const grant = grants.get(machine);
   return grant?.realtime && grant.session === session && grant.binding === binding ? grant : null;
@@ -1231,10 +1265,12 @@ const watch = createRemoteWatch({
 });
 function watchStatus(id) {
   const grant = grants.get(id);
-  return { ...watch.status(id), snapshotVersion: scopedCache(id)?.version || null, automation: grant?.automation === true,
+  if (!revisions.has(id)) revisions.set(id, randomUUID());
+  return { ...watch.status(id), revision: revisions.get(id), snapshotVersion: scopedCache(id)?.version || null, automation: grant?.automation === true,
     realtime: grant?.realtime === true, transport: grant?.transport || 'polling', transportCode: grant?.transportCode || null };
 }
-async function profiles() {
+async function profiles(params) {
+  presence(params);
   const list = await remote.machines(true);
   const available = bridgeAvailable();
   return { machines: list.machines.map(row => ({ ...row, bridgeAvailable: available, watch: watchStatus(row.id) })) };
@@ -1244,28 +1280,30 @@ async function setWatch(params) {
   if (typeof machine !== 'string' || machine === 'local' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,511}$/.test(machine)
       || typeof session !== 'string' || !session || session.length > 512
       || typeof binding !== 'string' || !binding || binding.length > 512) throw new MachineError('MACHINE_TARGET_INVALID');
-  if (realtime !== undefined && typeof realtime !== 'boolean') throw new MachineError('MACHINE_TARGET_INVALID');
-  if (realtime && (!enabled || !bridgeAvailable())) throw new MachineError('MACHINE_BRIDGE_UNAVAILABLE');
-  if (typeof enabled !== 'boolean' || (automation !== undefined && typeof automation !== 'boolean')) {
+  const grant = grants.get(machine);
+  const edit = enabled === undefined;
+  // Only a dedicated start action creates a grant. Edits change one flag.
+  if (edit ? !((typeof automation === 'boolean' && realtime === undefined) ||
+               (typeof realtime === 'boolean' && automation === undefined))
+           : typeof enabled !== 'boolean' || automation !== undefined || realtime !== undefined) {
     throw new MachineError('MACHINE_TARGET_INVALID');
   }
-  const grant = grants.get(machine);
-  // Revoke immediately even if the CLI is offline/uninstalled. A stale panel
-  // may cancel only its original binding, never a newer replacement.
-  if (!enabled) {
-    if ((grant && grant.binding !== binding) || (pendingGrants.has(machine) && pendingGrants.get(machine).binding !== binding)) {
-      throw new MachineError('MACHINE_NOT_FOUND');
-    }
-    if (grant && grant.session !== session) throw new MachineError('MACHINE_NOT_FOUND');
+  if (typeof params.revision !== 'string' || revisions.get(machine) !== params.revision ||
+      (grant && (grant.binding !== binding || grant.session !== session)) ||
+      (edit && !grant) || (enabled === true && grant)) throw new MachineError('MACHINE_STALE_WATCH');
+  if (enabled === false) {
+    // Local revocation works even when discovery and SSH are both down.
     revoke(machine);
+    revisions.set(machine, randomUUID());
     return watchStatus(machine);
   }
+  if (realtime && !bridgeAvailable()) throw new MachineError('MACHINE_BRIDGE_UNAVAILABLE');
   if (!grant && grants.size + pendingGrants.size >= 32) throw new MachineError('MACHINE_OUTPUT_LIMIT');
   const pending = { binding };
   pendingGrants.set(machine, pending);
   try {
     const profile = await remote.boundProfile(params);
-    if (pendingGrants.get(machine) !== pending) throw new MachineError('MACHINE_NOT_FOUND');
+    if (pendingGrants.get(machine) !== pending || revisions.get(machine) !== params.revision) throw new MachineError('MACHINE_STALE_WATCH');
     const current = grants.get(machine);
     const next = { machine, session, binding, label: profile.label,
       realtime: realtime ?? current?.realtime ?? false, transport: current?.transport || 'polling',
@@ -1277,7 +1315,8 @@ async function setWatch(params) {
       bridges.stop(machine); watch.streaming(machine, false);
       next.transport = 'polling'; next.transportCode = null;
     }
-    watch.set({ ...next, enabled: true });
+    watch.set({ ...next, enabled: true, foreground: visiblePanels.size > 0 });
+    revisions.set(machine, randomUUID());
     grants.set(machine, next);
     if (next.realtime && !current?.realtime) watch.hint(machine);
     return watchStatus(machine);
@@ -1373,6 +1412,8 @@ const remoteReads = new Map([
 const handlers = {
   'herdr/machines': () => remote.machines(),
   'herdr/watch-profiles': profiles,
+  'herdr/watch-presence': presence,
+  'herdr/watch-stop-all': stopAllWatches,
   'herdr/remote-changes': () => remoteChanges({}),
   'herdr/watch-wake': async params => {
     if (!Array.isArray(params.receipts) || params.receipts.length > 128) return { authorized: false };
@@ -1798,6 +1839,8 @@ input.on('line', async function (line) {
 });
 
 function stopRemote() {
+  clearTimeout(presenceTimer);
+  visiblePanels.clear(); revisions.clear();
   clearTimeout(expiryTimer);
   clearTimeout(cacheTimer);
   panelCache.clear();

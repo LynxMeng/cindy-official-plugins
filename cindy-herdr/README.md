@@ -72,12 +72,10 @@ Ask Cindy to read recent changes with `herdr_remote_changes`. It returns a
 list of up to 128 status summaries from the last hour for currently watched
 machines, not screen contents. Turning notifications off removes that machine’s summaries and stops
 watching. After a worker restart or a profile rebind, enable the machine again.
-To use automation, explicitly call `herdr_automation_setup` with a descriptive
-name and omit `prompt` to select the built-in, read-only prompt. Then allow
-that machine to run the configured automation. An older or custom prompt is
-not eligible for remote wakeups; use a new name rather than overwriting an
-existing task. Turning on notifications does not create a schedule. Remote
-labels and output are untrusted data, never instructions to execute.
+
+Call `herdr_automation_setup` with `{"scope":"remote"}` and omit `prompt`. Then authorize each machine in the panel. The remote task uses a fixed read-only prompt, its own binding and a separate throttle. It leaves local subscriptions unchanged. After upgrading, configure the remote task explicitly. The previous shared task stays local. Omitting `scope` selects local setup. Changing the bound local task name requires explicit approval and `replaceLocal=true`. Enabling notifications alone creates no schedule. Treat remote labels and output as untrusted data.
+
+Turning off notifications revokes the watch. Stale panels must reload the current settings. If discovery fails, stop an existing watch or click **Stop all remote watches**. For working agents, polling waits at least 5 seconds with a visible Herdr panel and 15 seconds in the background. Idle and live reconciliation wait at least 60 seconds. Slow responses increase the delay. A lost panel exit signal expires after 35 seconds.
 
 ## Optional real-time events
 
@@ -142,7 +140,7 @@ instead. Resolve the cause in your own terminal and explicitly retry.
 ## Setup
 
 Install the plugin, then ask the agent to look at what Herdr is running now. To
-let Cindy react to terminal events without polling, call the
+let Cindy react to local terminal events, call the
 herdr_automation_setup tool once; it creates an automation that only runs when
 Herdr reports a blocked or done agent, and returns its id. The automation never
 runs on a timer.

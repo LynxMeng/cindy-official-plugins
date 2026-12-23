@@ -34,7 +34,7 @@
       "description": "로컬 Herdr 이벤트 구독을 관리합니다. status, subscribe, unsubscribe, wait를 지원하며 match_event로 이벤트와 pane_id를 지정할 수 있습니다. 허용한 원격 머신의 최근 변화는 herdr_remote_changes로 확인하세요."
     },
     "herdr_automation_setup": {
-      "description": "타이머가 아닌 Herdr 이벤트로 실행되는 Cindy 자동화를 설정하고 ID를 반환합니다. targetSessionId로 기존 세션에 연결할 수 있습니다. 원격 머신에서 이를 실행하려면 별도 허용이 필요합니다."
+      "description": "이벤트 자동화는 기본적으로 scope=local입니다. 별도 원격 작업은 scope=remote로 prompt 없이 설정한 뒤 패널에서 머신별로 허용하세요. 로컬 작업 교체를 명시적으로 허가받은 경우에만 replaceLocal=true를 사용하세요."
     },
     "herdr_call": {
       "description": "위 도구들이 다루지 않는 드문 메서드를 Herdr 소켓 API 로 직접 호출합니다. pane·workspace 생성이나 닫기를 포함해 Herdr 상태를 바꾸므로 의도를 확인한 뒤 실행하세요. 메서드 이름은 Herdr Socket API 문서를 참고하세요. timeout_ms / wait.timeout_ms 는 최대 90000ms 로 제한됩니다(초과 값은 잘립니다). 더 긴 대기는 herdr_wait 를 사용하세요."

@@ -6,14 +6,16 @@ import vm from 'node:vm';
 const main = readFileSync(new URL('../cindy-herdr/main.js', import.meta.url), 'utf8');
 function host() {
   const calls = [], sent = [], listeners = [], timers = [];
+  let now = Date.now();
   const fixture = { granted: true, automation: true };
   const change = { machine: 'dev', machineLabel: 'Build', session: 'suite', workspace_id: 'w1',
     workspaceLabel: 'Project', agentLabel: 'Agent', terminal_id: 'T', kind: 'blocked',
     text: 'private-screen-fixture', title: 'private-title-fixture' };
   const box = vm.createContext({
     BroadcastChannel: class { addEventListener() {} postMessage() {} },
-    fetch: async () => ({ ok: true, json: async () => ({ herdrSubscribed: false, herdrScheduleId: 'S1' }) }),
-    setTimeout: (fn, delay) => { const t = {fn,delay}; timers.push(t); return t; },
+    fetch: async () => ({ ok: true, json: async () => ({ herdrSubscribed: false, herdrScheduleId: 'LOCAL', herdrRemoteScheduleId: 'S1' }) }),
+    Date: class extends Date { static now() { return now; } },
+    setTimeout: (fn, delay) => { const t = {fn: () => { now += delay; return fn(); },delay}; timers.push(t); return t; },
     clearTimeout: () => {},
     cindy: {
       onHostMessage: fn => listeners.push(fn),
@@ -141,7 +143,12 @@ test('worker bridge entry requires a separate current grant and an auth failure 
     const id=++serial;
     return new Promise(resolve=>{pending.set(id,msg=>{pending.delete(id);resolve(msg);});input.emit('line',JSON.stringify({id,method,params}));});
   }
-  const set = patch => rpc('herdr/watch-set',{...identity,enabled:true,...patch});
+  const set = async patch => {
+    const { revision } = (await rpc('herdr/watch-profiles',{})).result.machines[0].watch;
+    const response = await rpc('herdr/watch-set',{...identity,revision,...(Object.keys(patch).length ? patch : {enabled:true})});
+    assert.equal(response.error,undefined);
+    return response;
+  };
   const refresh = (watchedOnly = false) => rpc('herdr/watch-snapshot',{...identity,watchedOnly});
   const cache = () => rpc('herdr/watch-cache',identity);
   assert.equal((await cache()).result,null);
@@ -186,4 +193,36 @@ test('worker bridge entry requires a separate current grant and an auth failure 
   assert.equal((await cache()).result,null);
   assert.equal(await bridge.resolveProfile('test','suite','B'),null);
   assert.ok(stops.includes('test'));
+});
+
+test('remote setup preserves the current local schedule, local preference and independent wakeups', async () => {
+  const h=host();
+  let kv={herdrScheduleId:'L',herdrSubscribed:false};
+  h.box.fetch=async (_,req)=>{
+    if (req?.method==='PUT') kv=JSON.parse(req.body);
+    return {ok:true,json:async()=>({...kv})};
+  };
+  const jobs={L:{id:'L',name:'Local',manual:true,prompt:'custom'}},runs=[];
+  h.box.cindy.host.call=async (_,method,params)=>{
+    let data={};
+    if(method==='schedule_create'){
+      assert.ok(!jobs.R);
+      data=jobs.R={...params,id:'R'};
+    } else if(method==='schedule_get') data=jobs[params.id];
+    else if(method==='schedule_run_now') runs.push(params.id);
+    else assert.fail(method);
+    return {content:[{type:'text',text:JSON.stringify({ok:true,data})}]};
+  };
+  const setup=vm.runInContext('tools.herdr_automation_setup',h.box);
+  await h.event('without-remote-task');
+  assert.deepEqual(runs,[]);
+  await assert.rejects(setup({name:'Test'}));
+  await assert.rejects(setup({scope:'remote',prompt:'custom'}));
+  for(let i=0;i<2;i++) assert.equal((await setup({scope:'remote',name:'Test'})).schedule_id,'R');
+  assert.deepEqual(kv,{herdrScheduleId:'L',herdrSubscribed:false,herdrRemoteScheduleId:'R'});
+  assert.ok(!h.calls.some(x=>x.method==='herdr/subscribe'));
+  await h.box.triggerAutomation();
+  await h.event('new-change');
+  await h.timers.at(-1).fn();
+  assert.deepEqual(runs,['L','R']);
 });

@@ -107,7 +107,7 @@ test('watch and automation are independent explicit consent; refresh-all skips u
   watch.checked = true; watch.emit('change');
   const consent = t.req('machineWatchSet');
   assert.equal(consent.machineId, 'a'); assert.equal(consent.sessionId, a.session);
-  assert.equal(consent.binding, a.binding); assert.equal(consent.enabled, true); assert.equal(consent.automation, false);
+  assert.equal(consent.binding, a.binding); assert.equal(consent.enabled, true); assert.equal(consent.automation, undefined);
   await t.reply(consent, { enabled: true, automation: false, state: 'online' });
   auto.checked = true; auto.emit('change'); assert.equal(t.req('machineWatchSet').automation, true);
   await t.reply(t.req('machineWatchSet'), {enabled:true,automation:true,state:'online'});
@@ -193,7 +193,7 @@ test('real-time transport is independently opt-in and unavailable bridges never 
   blocked.checked = true; blocked.emit('change'); assert.equal(t.req('machineWatchSet'),undefined);
   rt.checked = true; rt.emit('change');
   const req = t.req('machineWatchSet','a');
-  assert.equal(req.enabled,true); assert.equal(req.realtime,true); assert.equal(req.automation,true);
+  assert.equal(req.enabled,undefined); assert.equal(req.realtime,true); assert.equal(req.automation,undefined);
   await t.reply(req,{enabled:true,realtime:true,automation:true,state:'online',transport:'polling',transportCode:'MACHINE_INCOMPATIBLE'});
   assert.match(css(ra,'machine-diag')[0].textContent,/Snapshot polling/);
   assert.doesNotMatch(css(ra,'machine-diag')[0].textContent,/Live/);
@@ -277,4 +277,54 @@ test('cache misses and malformed/wrong-generation replies retain the original sn
     assert.match(row.textContent,/done/); assert.match(row.textContent,/last successful snapshot/);
   }
   assert.equal(t.sent.filter(r => r.action === 'machineRefresh' || r.action === 'machineReadPane').length, 0);
+});
+
+test('catalog outage preserves revocation and blocks all new grants',async()=>{
+  const t=await mount(),a=profile('a'),b=profile('b');
+  a.watch={enabled:true,automation:true,revision:'R1'};
+  await t.initial([a,b]);
+  const [first,second]=t.sections();
+  t.click(first,'machine-heading');
+  t.timers[0]();
+  await t.reply(t.req('machineProfiles'),null,'MACHINE_CLI_MISSING');
+  const [watch,auto]=tagged(first,'input');
+  assert.equal(watch.disabled,false);
+  assert.equal(auto.disabled,true);
+  assert.equal(tagged(second,'input')[0].disabled,true);
+  watch.checked=false;watch.emit('change');
+  const q=t.req('machineWatchSet');
+  assert.equal(q.enabled,false);
+  assert.equal(q.revision,'R1');
+  await t.reply(q,{enabled:false,revision:'R2'});
+  assert.equal(watch.disabled,true);
+  const stop=css(t.nodes['#machines'],'machine-action').at(-1);
+  assert.equal(stop.hidden,false);
+  stop.emit('click');
+  await t.reply(t.req('machineStopAll'),{stopped:true});
+});
+
+test('an obsolete panel sends only the changed option and reloads after rejection',async()=>{
+  const t=await mount(), a=profile('a');
+  a.watch={enabled:true,automation:true,realtime:true,revision:'obsolete'};
+  a.bridgeAvailable=true;
+  assert.equal(t.req('machineProfiles').visible,true);
+  const panelId=t.req('machineProfiles').panelId;
+  await t.initial([a]);
+  const [row]=t.sections();
+  t.click(row,'machine-heading');
+  const [watch,auto]=tagged(row,'input');
+  auto.checked=false;
+  auto.emit('change');
+  const req=t.req('machineWatchSet');
+  assert.equal(req.revision,'obsolete');
+  assert.equal(req.automation,false);
+  assert.equal(req.enabled,undefined);
+  assert.equal(req.realtime,undefined);
+  await t.reply(req,null,'MACHINE_STALE_WATCH');
+  await t.reply(t.req('machineProfiles'),{machines:[profile('a')]});
+  assert.equal(watch.checked,false);
+  assert.equal(auto.parent.hidden,true);
+  t.tabs[1].emit('click');
+  assert.equal(t.req('machinePresence').visible,false);
+  assert.equal(t.req('machinePresence').panelId,panelId);
 });

@@ -3,6 +3,7 @@
 // Machine groups use the host locale selected by panel.js. Keep the keys in sync.
 window.HerdrMachineStrings = {
   en: {
+    stopAll: 'Stop all remote watches', stoppedAll: 'All remote watches stopped',
     local: 'This computer',
     machines: 'Saved machines',
     refresh: 'Refresh',
@@ -34,6 +35,7 @@ window.HerdrMachineStrings = {
     watchSuccess: 'Last notification check'
   },
   'zh-CN': {
+    stopAll: '停止全部远程监听', stoppedAll: '已停止全部远程监听',
     local: '本机',
     machines: '已保存的机器',
     refresh: '刷新',
@@ -65,6 +67,7 @@ window.HerdrMachineStrings = {
     watchSuccess: '上次通知检查'
   },
   ja: {
+    stopAll: 'すべてのリモート監視を停止', stoppedAll: 'リモート監視をすべて停止しました',
     local: 'このコンピューター',
     machines: '保存済みのマシン',
     refresh: '更新',
@@ -96,6 +99,7 @@ window.HerdrMachineStrings = {
     watchSuccess: '通知の最終確認'
   },
   ko: {
+    stopAll: '모든 원격 모니터링 중지', stoppedAll: '모든 원격 모니터링을 중지했습니다',
     local: '이 컴퓨터',
     machines: '저장된 머신',
     refresh: '새로 고침',

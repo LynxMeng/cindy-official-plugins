@@ -2,7 +2,16 @@
 'use strict';
 window.HerdrMachinePanel = function (ui) {
   const rows = new Map();
+  const panelId = crypto.randomUUID();
+  const presence = () => ({ panelId, visible: active && !document.hidden });
+  function reportVisibility(visible = presence().visible) {
+    ui.request('machinePresence', { panelId, visible }).catch(() => {});
+  }
+  document.addEventListener?.('visibilitychange', () => reportVisibility());
+  window.addEventListener?.('pagehide', () => reportVisibility(false));
+  window.addEventListener?.('pageshow', () => reportVisibility());
   let active = true, localOpen = true, catalogFlight, catalogVersion = 0, viewEpoch = 0;
+  let reloadPending = false;
   let localTime = null, localState = 'unknown';
   let selected = null, catalogOK = false, readVersion = 0;
   const element = (tag, cls) => {
@@ -164,24 +173,46 @@ window.HerdrMachinePanel = function (ui) {
       m.cacheFlight = false;
     }
   }
+  const stopAll = makeButton(async () => {
+    stopAll.disabled = true;
+    ++catalogVersion;
+    try {
+      const result = await ui.request('machineStopAll', {});
+      if (!result?.stopped) throw new Error();
+      for (const row of rows.values()) {
+        row.watch = { enabled: false };
+        ++row.cacheToken;
+        draw(row);
+      }
+      warning.textContent = words().stoppedAll;
+    } catch { warning.textContent = words().failed; }
+    finally { ++catalogVersion; stopAll.disabled = false; }
+  });
+  stopAll.hidden = true;
+  root.append(stopAll);
   async function changeWatch(m, flags) {
-    if (!actionable(m) || m.saving) return;
+    const stopping = flags.enabled === false && m.watch.enabled;
+    if (!active || !present(m) || (!catalogOK && !stopping) || m.saving) return;
+    let stale = false;
     m.saving = true;
     ++m.cacheToken;
     ++catalogVersion;
     draw(m);
     try {
-      const w = await ui.request('machineWatchSet', { ...identity(m), ...flags });
+      const w = await ui.request('machineWatchSet', { ...identity(m), revision: m.watch.revision, ...flags });
       if (!present(m)) return;
       if (typeof w?.enabled !== 'boolean') throw new Error();
       m.watch = w;
       m.error = '';
     } catch (e) {
-      if (present(m)) noteFailure(m, e);
+      stale = e?.machineCode === 'MACHINE_STALE_WATCH';
+      if (present(m) && !stale) noteFailure(m, e);
     } finally {
       ++catalogVersion;
       m.saving = false;
       if (present(m)) { draw(m); observeCache(m); }
+      if (stale && catalogFlight) reloadPending = true;
+      else if (stale) catalog();
     }
   }
   function create(p) {
@@ -201,14 +232,12 @@ window.HerdrMachinePanel = function (ui) {
     const meta = m.meta = element('p', 'machine-meta');
     const controls = element('div', 'machine-controls');
     m.refresh = makeButton(() => refreshOne(m));
-    m.notifications = makeSwitch(enabled => changeWatch(m, { enabled, automation: false }));
-    m.automations = makeSwitch(automation => changeWatch(m, {
-      enabled: true, automation, ...(m.bridgeAvailable ? { realtime: m.watch.realtime === true } : {})
-    }));
+    m.notifications = makeSwitch(enabled => changeWatch(m, { enabled }));
+    m.automations = makeSwitch(automation => {
+      if (m.watch.enabled) changeWatch(m, { automation });
+    });
     m.realtime = makeSwitch(realtime => {
-      if (m.bridgeAvailable === true && m.watch.enabled) {
-        changeWatch(m, { enabled: true, automation: m.watch.automation === true, realtime });
-      }
+      if (m.bridgeAvailable && m.watch.enabled) changeWatch(m, { realtime });
     });
     m.diag = element('details', 'machine-diag');
     m.diagTitle = element('summary');
@@ -268,7 +297,7 @@ window.HerdrMachinePanel = function (ui) {
       setText(widget.title, t[key]);
       widget.box.setAttribute('aria-label', describe(key, m));
       widget.box.checked = checked === true;
-      widget.box.disabled = !catalogOK || m.saving;
+      widget.box.disabled = m.saving || (!catalogOK && !(key === 'watch' && checked));
     }
     switchView(m.notifications, 'watch', w.enabled);
     switchView(m.automations, 'automation', w.automation);
@@ -288,6 +317,7 @@ window.HerdrMachinePanel = function (ui) {
     if (content) drawContent(m);
   }
   function layout() {
+    setText(stopAll, words().stopAll);
     const grouped = active && rows.size > 0;
     heading.hidden = !grouped;
     setText(localTitle, words().local);
@@ -305,7 +335,7 @@ window.HerdrMachinePanel = function (ui) {
     catalogFlight = true;
     const version = catalogVersion;
     try {
-      const r = await ui.request('machineProfiles', {});
+      const r = await ui.request('machineProfiles', presence());
       if (!active || version !== catalogVersion) return;
       const seen = new Set();
       if (!Array.isArray(r?.machines)) throw new Error();
@@ -318,6 +348,7 @@ window.HerdrMachinePanel = function (ui) {
       const labels = new Map();
       for (const p of r.machines) labels.set(p.label, (labels.get(p.label) || 0) + 1);
       catalogOK = true;
+      stopAll.hidden = true;
       warning.hidden = true;
       for (const p of r.machines) {
         let m = rows.get(p.id);
@@ -338,6 +369,7 @@ window.HerdrMachinePanel = function (ui) {
     } catch {
       if (!active || version !== catalogVersion) return;
       catalogOK = false;
+      stopAll.hidden = false;
       closeRemote();
       warning.textContent = words().catalogFailed;
       warning.hidden = false;
@@ -345,6 +377,7 @@ window.HerdrMachinePanel = function (ui) {
     } finally {
       catalogFlight = false;
       layout();
+      if (reloadPending) { reloadPending = false; catalog(); }
     }
   }
   function remove(m) {
@@ -374,6 +407,7 @@ window.HerdrMachinePanel = function (ui) {
     },
     view(herdr) {
       active = herdr;
+      reportVisibility();
       ++viewEpoch;
       ++catalogVersion;
       closeRemote();

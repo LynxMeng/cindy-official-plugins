@@ -34,7 +34,7 @@
       "description": "ローカルの Herdr イベント購読を管理します。status、subscribe、unsubscribe、wait に対応し、match_event でイベントと pane_id を絞り込めます。許可したリモートマシンの最近の変化は herdr_remote_changes で確認します。"
     },
     "herdr_automation_setup": {
-      "description": "タイマーではなく Herdr イベントで実行する Cindy の自動化を設定し、ID を返します。targetSessionId で既存のセッションに紐づけられます。リモートマシンによる実行は別途許可が必要です。"
+      "description": "イベント自動化の既定は scope=local です。リモート用は scope=remote で prompt を省略し、パネルでマシンごとに許可します。ローカルのタスクを置き換える明示的な許可がある場合のみ replaceLocal=true を指定します。"
     },
     "herdr_call": {
       "description": "他のツールが扱わない少见なメソッドを、Herdr の socket API に直接呼び出します。pane や workspace の作成・削除を含め Herdr の状態を変えるので、意図を確認してから実行してください。メソッド名は Herdr Socket API のドキュメントを参照。 timeout_ms / wait.timeout_ms の上限は 90000 ミリ秒です（超える値は切り詰められます）。長い待機には herdr_wait を使ってください。"

@@ -34,7 +34,7 @@
       "description": "管理本机 Herdr 事件订阅。支持 status、subscribe、unsubscribe 和 wait；match_event 可按事件和 pane_id 筛选。请用 herdr_remote_changes 查看已授权远程机器的近期变化。"
     },
     "herdr_automation_setup": {
-      "description": "设置由 Herdr 事件而非定时器触发的 Cindy 自动化。可用 targetSessionId 关联已有会话；返回自动化 ID。远程机器需另行授权才能触发它。"
+      "description": "设置 Herdr 事件自动化。scope 默认为 local。远程请单独设置 scope=remote，省略 prompt，并在面板逐机授权。远程任务不改变本机绑定。仅在用户明确同意更换本机任务时传 replaceLocal=true。"
     },
     "herdr_call": {
       "description": "直接调用任意 Herdr socket API 方法（完整方法名 + params），用于上面工具没覆盖的少见方法。调用会改变 Herdr 状态（包括创建、关闭分屏或工作区），执行前先确认用户意图。方法名见 Herdr Socket API 文档。 单次 timeout_ms / wait.timeout_ms 上限 90000 毫秒（超过会被截断）；更长的等待请改用 herdr_wait。"

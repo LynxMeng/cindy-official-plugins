@@ -470,10 +470,22 @@
     },
     {
       "name": "herdr_automation_setup",
-      "description": "创建一条只由 Herdr 事件唤醒的 Cindy 自动化：agent 进入 blocked 或 done 时由插件请宿主调度器跑一次，这条自动化不会自己按时间运行。targetSessionId 可把自动化绑到某个已有会话，让它在原对话里继续。返回自动化 id。",
+      "description": "设置 Herdr 事件自动化。scope 默认为 local。远程请单独设置 scope=remote，省略 prompt，并在面板逐机授权。远程任务不改变本机绑定。仅在用户明确同意更换本机任务时传 replaceLocal=true。",
       "parameters": {
         "type": "object",
         "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "local",
+              "remote"
+            ],
+            "description": "默认 local。remote 使用独立的只读任务。"
+          },
+          "replaceLocal": {
+            "type": "boolean",
+            "description": "仅在用户明确确认替换原本机任务后使用，仅支持 local。"
+          },
           "name": {
             "type": "string",
             "description": "自动化名称"
@@ -617,5 +629,5 @@
     "ja": "locales/ja.json",
     "ko": "locales/ko.json"
   },
-  "releaseNotes": "多机分组面板支持只读查看远端、逐机授权 blocked/done 通知及已配置自动化；可选实时事件通道在不兼容时回退快照轮询。后台监听和实时模式默认关闭。"
+  "releaseNotes": "修复旧面板重新开启监听的问题。机器列表不可用时仍可停止监听。前后台轮询自动切换，远程自动化使用独立任务。"
 }

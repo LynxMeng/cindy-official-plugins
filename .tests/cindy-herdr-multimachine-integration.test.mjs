@@ -233,7 +233,7 @@ test('opt-in polling produces one authorized summary; unsubscribe erases it with
   const row = ok(await app.panel('machineProfiles')).machines.find(m => m.id === 'east');
   const key = identity(row);
   const changes = async () => (await app.tool('herdr_remote_changes')).result.changes;
-  ok(await app.panel('machineWatchSet', { ...key, enabled: true, automation: false }));
+  const grant = ok(await app.panel('machineWatchSet', { ...key, enabled: true, revision: row.watch.revision }));
   ok(await app.panel('machineRefresh', key)); // finish establishing the first observed baseline
   assert.equal((await changes()).length, 0);
   app.config.status.east = 'blocked';
@@ -251,7 +251,7 @@ test('opt-in polling produces one authorized summary; unsubscribe erases it with
   assert.doesNotMatch(JSON.stringify(records), /fixture-screen|fixture-title|fixture\/private|example\.invalid/);
   assert.ok(!app.hostCalls.some(msg => /schedule\.(create|run)/.test(JSON.stringify(msg))),
     'per-machine watch did not opt in to automation or create a task');
-  ok(await app.panel('machineWatchSet', { ...key, enabled: false }));
+  ok(await app.panel('machineWatchSet', { ...key, enabled: false, revision: grant.revision }));
   assert.equal((await changes()).length, 0);
   assert.ok(remoteCalls(app).every(argv => argv[1] === 'east'), 'disabled/unsubscribed peers stayed untouched');
 });
@@ -260,7 +260,7 @@ test('revoking authorization while a worker snapshot is outstanding emits no lat
   const app = await harness(t);
   const row = ok(await app.panel('machineProfiles')).machines.find(m => m.id === 'east');
   const key = identity(row);
-  ok(await app.panel('machineWatchSet', { ...key, enabled: true }));
+  const grant = ok(await app.panel('machineWatchSet', { ...key, enabled: true, revision: row.watch.revision }));
   ok(await app.panel('machineRefresh', key));
   app.config.status.east = 'blocked';
   app.config.seq.east = 2;
@@ -269,7 +269,7 @@ test('revoking authorization while a worker snapshot is outstanding emits no lat
   const late = app.panel('machineRefresh', key);
   try {
     await app.awaitStart();
-    ok(await app.panel('machineWatchSet', { ...key, enabled: false }));
+    ok(await app.panel('machineWatchSet', { ...key, enabled: false, revision: grant.revision }));
   } finally {
     app.release();
     await late;
@@ -290,7 +290,9 @@ test('bridge authentication and host-key errors independently stop automatic sna
     app.config.bridgeError = diagnostic;
     app.save();
     const before = app.bridgeCalls().length;
-    ok(await app.panel('machineWatchSet', { ...key, enabled: true, realtime: true }));
+    const start = ok(await app.panel('machineWatchSet', { ...key, enabled: true, revision: rows.find(r=>r.id===machine).watch.revision }));
+    const grant = ok(await app.panel('machineWatchSet', { ...key, realtime: true, revision: start.revision }));
+    await app.panel('machineRefresh', { ...key, watchedOnly:true });
     const until = Date.now() + 4000;
     let watch;
     do {
@@ -307,6 +309,49 @@ test('bridge authentication and host-key errors independently stop automatic sna
     assert.equal(backgroundRefresh.ok, false);
     assert.equal(remoteCalls(app).length, count, 'global/watch refresh cannot reattempt authentication');
     assert.deepEqual(app.bridgeCalls().slice(before), ['check']);
-    ok(await app.panel('machineWatchSet', { ...key, enabled: false }));
+    ok(await app.panel('machineWatchSet', { ...key, enabled: false, revision: grant.revision }));
   }
+});
+
+test('old panel cannot recreate a grant, including after a new start on the same profile', opts, async t => {
+  const app = await harness(t);
+  const row = ok(await app.panel('machineProfiles')).machines[0];
+  const change = (prev, patch) => app.panel('machineWatchSet', { ...identity(row), revision:prev.revision, ...patch });
+  const grant = ok(await change(row.watch, {enabled:true}));
+  const old = ok(await change(grant, {automation:true}));
+  assert.equal((await change(grant,{automation:false})).ok,false);
+  const off = ok(await change(old, {enabled:false}));
+  for (const patch of [{automation:false},{realtime:false},{enabled:true,automation:false,realtime:true}]) {
+    assert.equal((await change(old,patch)).ok,false);
+  }
+  assert.equal((await change(row.watch,{enabled:true})).ok,false);
+  assert.equal(ok(await app.panel('machineProfiles')).machines[0].watch.enabled,false);
+  const next = ok(await change(off,{enabled:true}));
+  assert.equal(next.automation,false);
+  assert.equal(next.realtime,false);
+  assert.equal((await change(old,{automation:true})).ok,false);
+  assert.equal(ok(await change(next,{enabled:false})).enabled,false);
+});
+
+test('offline revoke and stop-all work without a catalog, including multiple visible panels',opts,async t=>{
+  const app = await harness(t);
+  const list = params=>app.panel('machineProfiles',params);
+  const rows = ok(await list({panelId:'a',visible:true})).machines;
+  const start = row=>app.panel('machineWatchSet',{...identity(row),enabled:true,revision:row.watch.revision});
+  const east=ok(await start(rows[0]));
+  assert.equal(east.foreground,true);
+  await app.panel('machinePresence',{panelId:'b',visible:true});
+  await app.panel('machinePresence',{panelId:'a',visible:false});
+  assert.equal(ok(await list()).machines[0].watch.foreground,true);
+  await app.panel('machinePresence',{panelId:'b',visible:false});
+  assert.equal(ok(await list()).machines[0].watch.foreground,false);
+  ok(await start(rows[1]));
+  const original=app.config.profiles;
+  app.config.profiles=null;app.save();
+  assert.equal((await list()).ok,false);
+  const off=ok(await app.panel('machineWatchSet',{...identity(rows[0]),enabled:false,revision:east.revision}));
+  assert.equal(off.enabled,false);
+  assert.ok(ok(await app.panel('machineStopAll')).stopped);
+  app.config.profiles=original;app.save();
+  assert.ok(ok(await list()).machines.every(m=>!m.watch.enabled));
 });
