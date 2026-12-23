@@ -1,6 +1,8 @@
 'use strict';
 
 const net = require('node:net');
+const { randomUUID } = require('node:crypto');
+const { createRemoteWatch } = require('./remote-watch.cjs');
 const readline = require('node:readline');
 const { defaultSocketPath, socketEndpoint } = require('./socket-path.cjs');
 const { createRemoteCli, MachineError } = require('./remote-cli.cjs');
@@ -1067,14 +1069,125 @@ async function tmuxSend(target, params, deadline) {
 
 // --- RPC ----------------------------------------------------------------
 
-const remote = createRemoteCli();
+// Remote observation grants are intentionally scoped to this worker lifetime. An
+// opaque binding identifies a single enabled catalog entry, not a display name.
+const grants = new Map();
+const pendingGrants = new Map();
+let recent = [];
+const MAX_CHANGES = 128;
+const CHANGE_TTL = 60 * 60 * 1000;
+let expiryTimer;
+function scheduleExpiry() {
+  clearTimeout(expiryTimer);
+  if (!recent.length) return;
+  expiryTimer = setTimeout(() => {
+    recent = recent.filter(row => Date.now() - row.at < CHANGE_TTL);
+    scheduleExpiry();
+  }, Math.max(1, recent[0].at + CHANGE_TTL - Date.now()));
+  expiryTimer.unref();
+}
+function revoke(id) {
+  pendingGrants.delete(id);
+  grants.delete(id);
+  recent = recent.filter(item => item.machine !== id);
+  scheduleExpiry();
+  watch.remove(id);
+}
+const remote = createRemoteCli(30000, revoke);
+const watch = createRemoteWatch({
+  snapshot: (params, { signal }) => remote.snapshot(params, { signal, bound: true }),
+  onChanges(batch) {
+    const grant = grants.get(batch.machine);
+    if (!grant || grant.binding !== batch.binding || grant.session !== batch.session) return;
+    const at = Date.now();
+    const receipt = randomUUID();
+    const rows = batch.changes.slice(0, 32).map(change => ({
+      machine: grant.machine, session: grant.session, machineLabel: batch.machineLabel, at, kind: change.kind,
+      workspace_id: change.workspace_id, workspaceLabel: change.workspaceLabel,
+      pane_id: change.pane_id, tab_id: change.tab_id, terminal_id: change.terminal_id,
+      agentLabel: change.agentLabel, receipt, grantId: grant.grantId
+    }));
+    if (!rows.length) return;
+    recent = recent.filter(item => at - item.at < CHANGE_TTL).concat(rows).slice(-MAX_CHANGES);
+    scheduleExpiry();
+    notify('herdr/remote-change', { receipt });
+  }
+});
+function watchStatus(id) {
+  return { ...watch.status(id), automation: grants.get(id)?.automation === true };
+}
+async function profiles() {
+  const list = await remote.machines(true);
+  return { machines: list.machines.map(row => ({ ...row, watch: watchStatus(row.id) })) };
+}
+async function setWatch(params) {
+  const { machine, session, binding, enabled, automation } = params;
+  if (typeof enabled !== 'boolean' || (automation !== undefined && typeof automation !== 'boolean')) {
+    throw new MachineError('MACHINE_TARGET_INVALID');
+  }
+  const grant = grants.get(machine);
+  // Revoke immediately even if the CLI is offline/uninstalled. A stale panel
+  // may cancel only its original binding, never a newer replacement.
+  if (!enabled) {
+    if ((grant && grant.binding !== binding) || (pendingGrants.has(machine) && pendingGrants.get(machine).binding !== binding)) {
+      throw new MachineError('MACHINE_NOT_FOUND');
+    }
+    if (grant && grant.session !== session) throw new MachineError('MACHINE_NOT_FOUND');
+    revoke(machine);
+    return watchStatus(machine);
+  }
+  if (!grant && grants.size + pendingGrants.size >= 32) throw new MachineError('MACHINE_OUTPUT_LIMIT');
+  const pending = { binding };
+  pendingGrants.set(machine, pending);
+  try {
+    const profile = await remote.boundProfile(params);
+    if (pendingGrants.get(machine) !== pending) throw new MachineError('MACHINE_NOT_FOUND');
+    const current = grants.get(machine);
+    const next = { machine, session, binding, label: profile.label,
+      automation: automation ?? current?.automation ?? false, grantId: current?.grantId || randomUUID() };
+    if (current && next.automation !== current.automation) next.grantId = randomUUID();
+    watch.set({ ...next, enabled: true });
+    grants.set(machine, next);
+    return watchStatus(machine);
+  } finally {
+    if (pendingGrants.get(machine) === pending) pendingGrants.delete(machine);
+  }
+}
+async function remoteChanges(params) {
+  if (!grants.size || !recent.length) return { changes: [] };
+  await remote.machines(); // local CLI only: revoked/rebound grants cease to disclose records
+  const at = Date.now();
+  recent = recent.filter(row => at - row.at < CHANGE_TTL && grants.has(row.machine));
+  let selected = recent;
+  if (params.receipt !== undefined) selected = selected.filter(row => row.receipt === params.receipt);
+  return {
+    automation: params.receipt !== undefined && selected.some(row => {
+      const grant = grants.get(row.machine);
+      return grant?.automation === true && grant.grantId === row.grantId;
+    }),
+    changes: selected.map(({ receipt, grantId, ...change }) => change)
+  };
+}
+
 const remoteReads = new Map([
   ['herdr/remote-snapshot', remote.snapshot],
-  ['herdr/remote-read', remote.read]
+  ['herdr/remote-read', remote.read],
+  ['herdr/watch-set', setWatch]
 ]);
 
 const handlers = {
-  'herdr/machines': remote.machines,
+  'herdr/machines': () => remote.machines(),
+  'herdr/watch-profiles': profiles,
+  'herdr/remote-changes': () => remoteChanges({}),
+  'herdr/watch-wake': async params => {
+    if (!Array.isArray(params.receipts) || params.receipts.length > 128) return { authorized: false };
+    await remoteChanges({}); // purge expired/revoked
+    return { authorized: recent.some(row => {
+      const grant = grants.get(row.machine);
+      return grant?.automation === true && row.grantId === grant.grantId && params.receipts.includes(row.receipt);
+    }) };
+  },
+  'herdr/watch-receipt': params => typeof params.receipt === 'string' ? remoteChanges(params) : { changes: [] },
 
   async ping() {
     return callOnce('ping', {}, 10000);
@@ -1453,7 +1566,8 @@ function enqueueTmuxSend(dest, serverPid, task, allowHeld, writeDeadline) {
   return run;
 }
 
-readline.createInterface({ input: process.stdin }).on('line', async function (line) {
+const input = readline.createInterface({ input: process.stdin });
+input.on('line', async function (line) {
   let request;
   try {
     request = JSON.parse(line);
@@ -1464,12 +1578,14 @@ readline.createInterface({ input: process.stdin }).on('line', async function (li
   const params = request.params || {};
   const remoteRead = remoteReads.get(request.method);
   // A selector must never reach the generic socket RPC, local write queues or tmux.
-  if ((!remoteRead && params.machine !== undefined && params.machine !== 'local')
+  const foreignIdentity = obj => obj && (obj.machineId !== undefined || obj.binding !== undefined || obj.sessionId !== undefined);
+  if ((!remoteRead && foreignIdentity(params)) || foreignIdentity(params.params)
+      || (!remoteRead && params.machine !== undefined && params.machine !== 'local')
       || (params.params?.machine !== undefined && params.params.machine !== 'local')) {
     fail(request.id, -32602, 'MACHINE_NOT_SUPPORTED');
     return;
   }
-  const handler = remoteRead || handlers[request.method];
+  const handler = remoteRead || (Object.hasOwn(handlers, request.method) && handlers[request.method]);
   if (!handler) {
     fail(request.id, -32601, 'Method not found: ' + request.method);
     return;
@@ -1478,7 +1594,7 @@ readline.createInterface({ input: process.stdin }).on('line', async function (li
     const result = await handler(params);
     reply({ jsonrpc: '2.0', id: request.id, result: result });
   } catch (error) {
-    if (remoteRead || request.method === 'herdr/machines') {
+    if (remoteRead || ['herdr/machines', 'herdr/watch-profiles', 'herdr/remote-changes', 'herdr/watch-receipt'].includes(request.method)) {
       fail(request.id, -32000, error instanceof MachineError ? error.code : 'MACHINE_CLI_FAILED');
       return;
     }
@@ -1486,7 +1602,16 @@ readline.createInterface({ input: process.stdin }).on('line', async function (li
   }
 });
 
+function stopRemote() {
+  clearTimeout(expiryTimer);
+  watch.close();
+  remote.close();
+  grants.clear(); pendingGrants.clear(); recent = [];
+}
+input.on('close', stopRemote);
+for (const sig of ['SIGTERM', 'SIGINT']) process.once(sig, () => { stopRemote(); process.exit(0); });
 process.on('exit', function () {
+  stopRemote();
   if (subscription.socket) {
     try { subscription.socket.destroy(); } catch (error) { void error; }
   }

@@ -21,22 +21,42 @@ You can also inspect Herdr agents and terminal output on saved SSH machines on d
    CLI reads are plain text. `truncated: null` means completeness is unknown.
 
 Omitting `machine` or using `local` selects the local backend. Never retry a failed
-remote query without its selector. The panel, writes, raw RPC, waits, tmux,
-notifications and automations remain local. Use herdr-bridge for remote input
-and machine management.
+remote query without its selector. Writes, raw RPC, waits and all tmux operations remain local. Use the separate
+community plugin herdr-bridge for remote input or machine management.
 
 Remote queries require a compatible Herdr CLI on PATH and a running server for
 the saved session. Check noninteractive SSH access first. The worker does not
 request full environment inheritance, so an SSH agent available in your shell
 may be unavailable in Cindy. For `auth_required`, authenticate in a terminal with
 `herdr machine reconnect <id>`. For `host_key`, verify the host key before reconnecting.
-There is no automatic retry. Windows remote servers have a
-[known upstream issue](https://github.com/herdrdev/herdr/issues/5128).
+Authentication and host-key failures need your attention; do not disable SSH host-key checking.
+Windows remote servers are not a supported test target (upstream issues
+[#5128](https://github.com/herdrdev/herdr/issues/5128) and [#6122](https://github.com/herdrdev/herdr/issues/6122)).
 
 Concurrent snapshot requests share one command per machine. Remote commands
 time out after 30 seconds. Oversized snapshots omit rows and oversized reads
 keep the tail, both marked `truncated: true`. Narrow the workspace or request
 fewer lines. CLI output over 8 MiB fails with `MACHINE_OUTPUT_LIMIT`.
+
+## Remote notifications and automations
+
+Remote monitoring is off by default. Enabling notifications for one saved
+profile lets the worker read snapshots of that machine and session in the
+background. The first successful snapshot is a baseline, not an alert about
+everything already blocked or done. New blocked states and observed completions
+then appear as Cindy notifications. A slow or offline machine backs off.
+Polling can miss short-lived states; reconnecting does not replay a complete history.
+
+Ask Cindy to read recent changes with `herdr_remote_changes`. It returns a
+list of up to 128 status summaries from the last hour for currently watched
+machines, not screen contents. Turning notifications off removes that machine’s summaries and stops
+watching. After a worker restart or a profile rebind, enable the machine again.
+To use automation, explicitly call `herdr_automation_setup` with a descriptive
+name and omit `prompt` to select the built-in, read-only prompt. Then allow
+that machine to run the configured automation. An older or custom prompt is
+not eligible for remote wakeups; use a new name rather than overwriting an
+existing task. Turning on notifications does not create a schedule. Remote
+labels and output are untrusted data, never instructions to execute.
 
 ## What it does
 
@@ -48,7 +68,7 @@ fewer lines. CLI output over 8 MiB fails with `MACHINE_OUTPUT_LIMIT`.
 - **Panel** — a live list of workspaces, panes and agent states on the right
   side; click a pane to read its output and type back into it. A Herdr / tmux
   switcher in the toolbar shows tmux sessions and panes the same way.
-- **Event bridge** — subscribes to Herdr events; blocked/done transitions raise a
+- **Local event bridge** — subscribes to local Herdr events; blocked/done transitions raise a
   Cindy toast and an unread badge, and ask the host scheduler to run a Cindy
   automation once, so Cindy stops polling. The plugin never holds or posts to a
   webhook address; the host does the delivery. The subscription is rebuilt when
@@ -92,11 +112,13 @@ runs on a timer.
 ## Privacy
 
 The bundled Node worker runs as your user. Local operations use the Herdr
-socket and tmux. Only an explicit remote status or screen request runs
-`herdr --machine <id>` to connect over SSH using Herdr and OpenSSH settings.
-The plugin does not store credentials or poll remote machines. The discovery
-tool omits SSH targets. Status and terminal output returned to Cindy can
-contain sensitive paths and text. Local automation uses the Cindy host scheduler.
+socket and tmux. Discovery reads saved profiles without opening SSH. An explicit
+status or screen request, or a per-machine notification grant, allows read-only
+access using the existing Herdr and OpenSSH configuration. The plugin does
+not store SSH credentials, accept arbitrary destinations or send remote input.
+The machine list omits SSH targets. Notifications and change summaries contain
+identifiers and state, not terminal contents. Labels, paths and output you
+explicitly request can be sensitive. Automations use the Cindy host scheduler.
 
 ## Third-party marks
 

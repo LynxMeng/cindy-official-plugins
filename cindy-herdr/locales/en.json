@@ -1,10 +1,13 @@
 {
   "name": "Herdr Console",
-  "description": "Control local Herdr and tmux, and turn local blocked/done events into notifications and automations. Inspect saved SSH machines on demand through the Herdr CLI. Remote access is read-only. Use herdr-bridge for remote input and machine management.",
-  "whenToUse": "Inspect local or saved remote Herdr agents and panes, control local Herdr or tmux, or configure local event notifications and automations.",
+  "description": "Control local Herdr and tmux. Read status and terminal output from saved SSH machines. Opt in per machine to receive blocked/done notifications or wake an existing automation. Remote access is read-only; use herdr-bridge for remote input and machine management.",
+  "whenToUse": "Inspect Herdr agents or pane output on a saved machine, review recent remote changes, configure notifications, or control local Herdr and tmux.",
   "tools": {
     "herdr_machines": {
       "description": "List enabled remote Herdr profiles with ID, label, session and last observed status. No remote connections. Unknown means unobserved. Use the ID as machine."
+    },
+    "herdr_remote_changes": {
+      "description": "Read recent blocked/done summaries for machines whose notifications are currently enabled. Returns bounded status metadata, not terminal output; does not connect to a machine or run an automation."
     },
     "herdr_state": {
       "description": "List Herdr workspaces, tabs, panes and agents. Defaults to local. For read-only SSH queries pass a profile ID from herdr_machines or a unique label as machine. If truncated, narrow the query with workspace_id."
@@ -28,10 +31,10 @@
       "description": "Show a notification in the Herdr terminal interface."
     },
     "herdr_events": {
-      "description": "Manage Herdr event subscriptions: mode=status reports the current subscription, subscribe starts it (agent status changes, pane lifecycle, tab focus), unsubscribe stops it, wait blocks until one event arrives on the live subscription (match_event like {event:\"pane.agent_status_changed\", pane_id:\"w1:p1\"}; pane_id is optional)."
+      "description": "Manage local Herdr event subscriptions. Use status, subscribe, unsubscribe or wait (match_event can filter by event and pane_id). For recent changes from authorized remote machines use herdr_remote_changes."
     },
     "herdr_automation_setup": {
-      "description": "Create a Cindy automation that only wakes on Herdr events: when an agent turns blocked or done the plugin asks the host scheduler to run it once, and the automation never runs on a timer. targetSessionId links it to an existing session. Returns the automation ID."
+      "description": "Set up a Cindy automation that runs on Herdr events, not a timer. targetSessionId links it to an existing session. Returns its ID. Remote machines do not trigger it unless separately authorized."
     },
     "herdr_call": {
       "description": "Call a Herdr socket API method by its full name and parameters, for the rare methods the other tools do not cover. A call can change Herdr state, including creating or closing panes and workspaces, so confirm the intent first. Method names are in the Herdr Socket API documentation. A single timeout_ms / wait.timeout_ms is capped at 90000 ms (longer values are truncated); use herdr_wait for longer waits."

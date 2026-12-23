@@ -2,6 +2,8 @@ import test from 'node:test';
 // CI 只运行 .tests/<plugin>.test.mjs，从这里把面板渲染测试一并引入。
 import './cindy-herdr-panel.test.mjs';
 import './cindy-herdr-remote.test.mjs';
+import './cindy-herdr-watch.test.mjs';
+import './cindy-herdr-wiring.test.mjs';
 
 import net from 'node:net';
 import vm from 'node:vm';

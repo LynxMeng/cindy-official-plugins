@@ -1,10 +1,13 @@
 {
   "name": "Herdr コンソール",
-  "description": "ローカルの Herdr と tmux を操作し、ローカルの blocked/done を通知や自動化につなげます。保存済み SSH マシンの状態と画面は Herdr CLI で必要時に読み取れます。リモート入力やマシンの管理には herdr-bridge を使用してください。",
-  "whenToUse": "ローカルまたは保存済みリモートの Herdr の状態と画面を確認するときや、ローカルでの端末操作、通知、自動化の設定に使います。",
+  "description": "ローカルの Herdr と tmux を操作し、保存済みの SSH マシンの状態や端末出力を確認できます。マシンごとに blocked/done 通知を有効にし、既存の自動化の実行を別途許可できます。リモートは読み取り専用です。入力とマシン管理には herdr-bridge を使用してください。",
+  "whenToUse": "ローカルまたは保存済みマシンの Herdr エージェントやペインの出力を確認する、最近のリモートの変化を見る、通知を設定する、またはローカルの Herdr や tmux を操作するとき。",
   "tools": {
     "herdr_machines": {
       "description": "有効なリモート設定の ID、ラベル、セッション、最終確認状態を一覧表示します。リモートには接続しません。unknown は未確認です。machine には ID を指定します。"
+    },
+    "herdr_remote_changes": {
+      "description": "通知が現在有効なマシンについて、最近の blocked/done の変化を件数と保持期間の範囲内で取得します。端末出力は含まず、接続や自動化の実行は行いません。"
     },
     "herdr_state": {
       "description": "Herdr のワークスペース、タブ、ペイン、エージェントを一覧表示します。既定はローカルです。SSH 経由で読み取るには herdr_machines の ID または一意のラベルを machine に指定します。truncated の場合は workspace_id で絞り込めます。"
@@ -28,10 +31,10 @@
       "description": "Herdr の端末画面に通知を表示します。"
     },
     "herdr_events": {
-      "description": "Herdr のイベント購読を管理します：mode=status は現在の購読状態、subscribe は購読を開始（agent の状態変化、pane の生成・破棄、タブの切替など）、unsubscribe は停止、wait は現在の購読上でイベントが 1 つ届くまで待ちます（match_event は {event:\"pane.agent_status_changed\", pane_id:\"w1:p1\"} の形式、pane_id は省略可）。"
+      "description": "ローカルの Herdr イベント購読を管理します。status、subscribe、unsubscribe、wait に対応し、match_event でイベントと pane_id を絞り込めます。許可したリモートマシンの最近の変化は herdr_remote_changes で確認します。"
     },
     "herdr_automation_setup": {
-      "description": "Herdr のイベントだけで起きる Cindy の自動化を作ります：agent が blocked / done になると、プラグインがホストのスケジューラに 1 回実行を頼みます。タイマーでは動きません。targetSessionId を指定すると既存のセッションに紐づきます。自動化の id を返します。"
+      "description": "タイマーではなく Herdr イベントで実行する Cindy の自動化を設定し、ID を返します。targetSessionId で既存のセッションに紐づけられます。リモートマシンによる実行は別途許可が必要です。"
     },
     "herdr_call": {
       "description": "他のツールが扱わない少见なメソッドを、Herdr の socket API に直接呼び出します。pane や workspace の作成・削除を含め Herdr の状態を変えるので、意図を確認してから実行してください。メソッド名は Herdr Socket API のドキュメントを参照。 timeout_ms / wait.timeout_ms の上限は 90000 ミリ秒です（超える値は切り詰められます）。長い待機には herdr_wait を使ってください。"

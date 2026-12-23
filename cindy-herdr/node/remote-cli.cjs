@@ -1,6 +1,7 @@
 'use strict';
 
 // Only Herdr resolves SSH targets. No user-supplied command, shell or SSH options.
+const { randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 
 const MAX_CAPTURE = 8 * 1024 * 1024;
@@ -30,8 +31,9 @@ function classify(stderr) {
   return 'MACHINE_OFFLINE';
 }
 
-function runCli(argv, timeoutMs) {
+function runCli(argv, timeoutMs, signal) {
   return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(new MachineError('MACHINE_NOT_FOUND'));
     const posix = process.platform !== 'win32';
     const child = spawn('herdr', argv, {
       shell: false, windowsHide: true, detached: posix, stdio: ['ignore', 'pipe', 'pipe']
@@ -40,10 +42,13 @@ function runCli(argv, timeoutMs) {
     let bytes = 0;
     let stderr = '';
     let stopped = false;
+    const onAbort = () => stop('MACHINE_NOT_FOUND');
+    signal.addEventListener('abort', onAbort, { once: true });
     const timer = setTimeout(() => stop('MACHINE_TIMEOUT'), timeoutMs);
     function stop(code) {
       if (stopped) return;
       stopped = true;
+      signal.removeEventListener('abort', onAbort);
       clearTimeout(timer);
       // On Unix the CLI and its SSH children have their own process group.
       if (child.pid) {
@@ -65,6 +70,7 @@ function runCli(argv, timeoutMs) {
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-16384); });
     child.once('error', error => stop(error.code === 'ENOENT' ? 'MACHINE_CLI_MISSING' : 'MACHINE_CLI_FAILED'));
     child.once('close', code => {
+      signal.removeEventListener('abort', onAbort);
       clearTimeout(timer);
       if (stopped) return;
       if (code !== 0) return reject(new MachineError(classify(stderr)));
@@ -132,7 +138,7 @@ const columns = {
   workspaces: ['workspace_id', 'label', 'focused', 'pane_count', 'tab_count', 'active_tab_id', 'agent_status'],
   tabs: ['workspace_id', 'tab_id', 'label', 'focused', 'pane_count'],
   agents: ['workspace_id', 'tab_id', 'pane_id', 'terminal_id', 'name', 'agent', 'agent_status',
-    'terminal_title_stripped', 'terminal_title', 'cwd'],
+    'terminal_title_stripped', 'terminal_title', 'cwd', 'state_change_seq', 'completion_seq', 'revision'],
   panes: ['workspace_id', 'tab_id', 'pane_id', 'terminal_id', 'label', 'agent', 'agent_status',
     'terminal_title_stripped', 'terminal_title', 'cwd', 'focused']
 };
@@ -163,7 +169,20 @@ function project(profile, snapshot, workspaceId) {
   return result;
 }
 
-function createRemoteCli(timeoutMs = 30000) {
+function createRemoteCli(timeoutMs = 30000, onInvalidated = () => {}) {
+  const running = new Set();
+  let closed = false;
+  function run(argv, ms, signal) {
+    const ctrl = new AbortController();
+    const abort = () => ctrl.abort();
+    if (closed || signal?.aborted) return Promise.reject(new MachineError('MACHINE_NOT_FOUND'));
+    signal?.addEventListener('abort', abort, { once: true });
+    running.add(ctrl);
+    return runCli(argv, ms, ctrl.signal).finally(() => {
+      running.delete(ctrl);
+      signal?.removeEventListener('abort', abort);
+    });
+  }
   const observations = new Map();
   const snapshots = new Map();
   let listing;
@@ -171,7 +190,7 @@ function createRemoteCli(timeoutMs = 30000) {
   // Refresh the catalog on every operation. Only concurrent lookups share the same list.
   function catalog() {
     if (!listing) {
-      listing = runCli(['machine', 'list', '--json'], Math.min(timeoutMs, 10000)).then(text => {
+      listing = run(['machine', 'list', '--json'], Math.min(timeoutMs, 10000)).then(text => {
         const rows = parse(text);
         if (!Array.isArray(rows)) throw new MachineError('MACHINE_INVALID_RESPONSE');
         const active = new Set();
@@ -183,12 +202,16 @@ function createRemoteCli(timeoutMs = 30000) {
           }
           if (ids.has(row.id)) throw new MachineError('MACHINE_INVALID_RESPONSE');
           ids.add(row.id);
+          if (row.enabled && !validName(row.target)) throw new MachineError('MACHINE_INVALID_RESPONSE');
           if (row.enabled) {
             active.add(row.id);
             observation(row);
           }
         }
-        for (const id of observations.keys()) if (!active.has(id)) observations.delete(id);
+        for (const id of observations.keys()) if (!active.has(id)) {
+          observations.delete(id);
+          onInvalidated(id);
+        }
         return rows;
       }).finally(() => { listing = null; });
     }
@@ -200,25 +223,59 @@ function createRemoteCli(timeoutMs = 30000) {
   function observation(profile) {
     let info = observations.get(profile.id);
     if (!info || info.session !== profile.session || info.target !== profile.target) {
-      info = { session: profile.session, target: profile.target, status: 'unknown' };
+      if (info) onInvalidated(profile.id);
+      info = { session: profile.session, target: profile.target, binding: randomUUID(), status: 'unknown' };
       observations.set(profile.id, info);
     }
     return info;
   }
 
-  async function machines() {
+  async function boundProfile(params) {
+    if (!validName(params.machine) || !validName(params.session) || !validName(params.binding)) {
+      throw new MachineError('MACHINE_TARGET_INVALID');
+    }
+    const row = (await catalog()).find(item => item.id === params.machine && item.enabled);
+    if (!row || row.session !== params.session || observations.get(row.id)?.binding !== params.binding) {
+      throw new MachineError('MACHINE_NOT_FOUND');
+    }
+    return row;
+  }
+
+  async function machines(withBinding = false) {
     const rows = await catalog();
     const machines = rows.filter(row => row.enabled).map(row => ({
-      id: row.id, label: row.label, session: row.session, status: observation(row).status
+      id: row.id, label: row.label, session: row.session, status: observation(row).status,
+      ...(withBinding === true ? { binding: observation(row).binding } : {})
     }));
     if (size(machines) > MAX_RESULT) throw new MachineError('MACHINE_OUTPUT_LIMIT');
     return { machines };
   }
 
-  async function query(params, snapshot) {
+  // Cancellation releases a shared flight only after its last reader leaves.
+  function join(flight, signal) {
+    return new Promise((resolve, reject) => {
+      flight.readers++;
+      let done = false;
+      const finish = (send, value) => {
+        if (done) return;
+        done = true;
+        signal?.removeEventListener('abort', abort);
+        if (!--flight.readers) flight.ctrl.abort();
+        send(value);
+      };
+      const abort = () => finish(reject, new MachineError('MACHINE_NOT_FOUND'));
+      signal?.addEventListener('abort', abort, { once: true });
+      flight.promise.then(v => finish(resolve, v), e => finish(reject, e));
+      if (signal?.aborted) abort();
+    });
+  }
+
+  async function query(params, snapshot, options = {}) {
     if (!validName(params.machine) || params.machine === 'local') throw new MachineError('MACHINE_NOT_SUPPORTED');
     const args = snapshot ? ['api', 'snapshot'] : readArgs(params);
-    const profile = select(await catalog(), params.machine);
+    const { signal, bound = false } = options;
+    const profile = bound ? await boundProfile(params) : select(await catalog(), params.machine);
+    if (signal?.aborted || closed) throw new MachineError('MACHINE_NOT_FOUND');
     const info = observation(profile);
     const argv = ['--machine', profile.id, ...args];
     try {
@@ -227,21 +284,23 @@ function createRemoteCli(timeoutMs = 30000) {
         let flight = snapshots.get(profile.id);
         if (flight && flight.info !== info) throw new MachineError('MACHINE_BUSY');
         if (!flight) {
-          const promise = runCli(argv, timeoutMs).then(text => parse(text)?.result?.snapshot)
+          const ctrl = new AbortController();
+          const promise = run(argv, timeoutMs, ctrl.signal).then(text => parse(text)?.result?.snapshot)
             .finally(() => snapshots.delete(profile.id));
-          flight = { info, promise };
+          flight = { info, promise, ctrl, readers: 0 };
           snapshots.set(profile.id, flight);
         }
-        result = project(profile, await flight.promise, params.workspace_id);
+        result = project(profile, await join(flight, signal), params.workspace_id);
       } else {
-        result = screen(profile, params, await runCli(argv, timeoutMs));
+        result = screen(profile, params, await run(argv, timeoutMs, signal));
       }
       // A profile can be removed, disabled or rebound during SSH. Recheck locally
       // before returning terminal contents; a label reassignment must not retarget them.
-      const current = select(await catalog(), params.machine);
-      if (current.id !== profile.id || observations.get(profile.id) !== info) {
+      const current = bound ? await boundProfile(params) : select(await catalog(), params.machine);
+      if (closed || signal?.aborted || current.id !== profile.id || observations.get(profile.id) !== info) {
         throw new MachineError('MACHINE_NOT_FOUND');
       }
+      if (bound) result.binding = info.binding;
       info.status = 'online';
       return result;
     } catch (error) {
@@ -255,7 +314,12 @@ function createRemoteCli(timeoutMs = 30000) {
     }
   }
 
-  return { machines, snapshot: params => query(params, true), read: params => query(params, false) };
+  return {
+    machines, boundProfile,
+    snapshot: (params, options) => query(params, true, options),
+    read: (params, options) => query(params, false, options),
+    close() { closed = true; for (const ctrl of running) ctrl.abort(); }
+  };
 }
 
 module.exports = { createRemoteCli, MachineError };

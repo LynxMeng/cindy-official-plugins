@@ -1,10 +1,13 @@
 {
   "name": "Herdr 控制台",
-  "description": "控制本机 Herdr 和 tmux，接收本机 blocked/done 通知并触发自动化。可通过 Herdr CLI 按需查询已保存的 SSH 机器状态和终端画面。远程只读，机器管理和远程输入请用 herdr-bridge。",
-  "whenToUse": "查看本机或已保存远程机器的 Herdr agent 状态和画面，操作本机 Herdr 或 tmux，或设置本机事件通知与自动化。",
+  "description": "操作本机 Herdr 和 tmux，查看已保存 SSH 机器的状态和终端画面。可按机器开启 blocked/done 通知，并单独允许唤醒已有自动化。远程只读；远程输入和机器管理请用 herdr-bridge。",
+  "whenToUse": "查看本机或已保存远端的 Herdr agent 状态与分屏画面，查询近期远程变化，设置通知，或操作本机 Herdr 与 tmux。",
   "tools": {
     "herdr_machines": {
       "description": "列出 Herdr 已启用的远程机器档案（ID、标签、会话、最近观测状态）。不连接远端，unknown 表示尚无观测。请用 ID 指定 machine。"
+    },
+    "herdr_remote_changes": {
+      "description": "读取当前已开启通知的机器最近的 blocked/done 变化摘要。仅返回限量的状态信息，不含终端正文；不会连接机器或运行自动化。"
     },
     "herdr_state": {
       "description": "列出 Herdr 工作区、标签、分屏和 agent 状态。默认本机。查询远端时传入 herdr_machines 返回的 machine ID 或唯一标签，按需通过 SSH 只读查询。truncated 为 true 时可指定 workspace_id 缩小范围。"
@@ -28,10 +31,10 @@
       "description": "在 Herdr 自己的界面里弹一条通知（走 Herdr 的 toast），用于把信息同步到终端那一侧。"
     },
     "herdr_events": {
-      "description": "管理 Herdr 事件订阅：mode=status 查看当前订阅状态，subscribe 开始订阅（agent 状态变化、分屏开关、标签切换等），unsubscribe 停止订阅，wait 在当前订阅上等一个事件（match_event 形如 {event:\"pane.agent_status_changed\", pane_id:\"w1:p1\"}，pane_id 可省略）。"
+      "description": "管理本机 Herdr 事件订阅。支持 status、subscribe、unsubscribe 和 wait；match_event 可按事件和 pane_id 筛选。请用 herdr_remote_changes 查看已授权远程机器的近期变化。"
     },
     "herdr_automation_setup": {
-      "description": "创建一条只由 Herdr 事件唤醒的 Cindy 自动化：agent 进入 blocked 或 done 时由插件请宿主调度器跑一次，这条自动化不会自己按时间运行。targetSessionId 可把自动化绑到某个已有会话，让它在原对话里继续。返回自动化 id。"
+      "description": "设置由 Herdr 事件而非定时器触发的 Cindy 自动化。可用 targetSessionId 关联已有会话；返回自动化 ID。远程机器需另行授权才能触发它。"
     },
     "herdr_call": {
       "description": "直接调用任意 Herdr socket API 方法（完整方法名 + params），用于上面工具没覆盖的少见方法。调用会改变 Herdr 状态（包括创建、关闭分屏或工作区），执行前先确认用户意图。方法名见 Herdr Socket API 文档。 单次 timeout_ms / wait.timeout_ms 上限 90000 毫秒（超过会被截断）；更长的等待请改用 herdr_wait。"
