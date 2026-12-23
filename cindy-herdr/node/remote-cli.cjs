@@ -281,6 +281,13 @@ function createRemoteCli(timeoutMs = 30000, onInvalidated = () => {}) {
     try {
       let result;
       if (snapshot) {
+        // A post-read terminal identity check must not join a snapshot already
+        // in flight before the read completed.
+        const prior = snapshots.get(profile.id);
+        if (options.fresh && prior) {
+          try { await join(prior, signal); } catch { /* revalidate in a fresh query */ }
+          return query(params, snapshot, { ...options, fresh: false });
+        }
         let flight = snapshots.get(profile.id);
         if (flight && flight.info !== info) throw new MachineError('MACHINE_BUSY');
         if (!flight) {

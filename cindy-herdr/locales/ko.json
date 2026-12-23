@@ -48,5 +48,8 @@
     "tmux_send": {
       "description": "tmux 세션·창에 텍스트나 키를 보냅니다. 텍스트는 리터럴(-l)로 보내므로 C-b나 Enter가 키 이름으로 해석되지 않습니다. keys 는 tmux가 인식하는 키 이름(Enter, Escape, F1, C-c, M-x, S-Tab 등)만 받고, 알 수 없는 이름은 텍스트로 보내지 않고 거부합니다."
     }
+  },
+  "panel": {
+    "title": "Herdr 콘솔"
   }
 }

@@ -48,5 +48,8 @@
     "tmux_send": {
       "description": "tmux の session / window / pane にテキストまたはキーを送ります。テキストはリテラル（-l）で送られるため、C-b や Enter を含む内容もキー名として解釈されません。keys は tmux が認識するキー名（Enter、Escape、F1、C-c、M-x、S-Tab など）のみ受け付け、未認識の名前は文字列として送らず拒否します。"
     }
+  },
+  "panel": {
+    "title": "Herdr コンソール"
   }
 }

@@ -1095,7 +1095,12 @@ function revoke(id) {
 }
 const remote = createRemoteCli(30000, revoke);
 const watch = createRemoteWatch({
-  snapshot: (params, { signal }) => remote.snapshot(params, { signal, bound: true }),
+  snapshot: async (params, { signal }) => {
+    const result = await remote.snapshot(params, { signal, bound: true });
+    const view = viewRequests.get(params.machine);
+    if (view && grants.get(params.machine) === view.grant && !signal.aborted) view.snapshot = result;
+    return result;
+  },
   onChanges(batch) {
     const grant = grants.get(batch.machine);
     if (!grant || grant.binding !== batch.binding || grant.session !== batch.session) return;
@@ -1169,10 +1174,64 @@ async function remoteChanges(params) {
   };
 }
 
+// Only manual panel reads retain a full snapshot, and only while their request
+// is in flight. The monitor otherwise retains status metadata, never screen text.
+const viewRequests = new Map();
+async function panelSnapshot(params) {
+  await remote.boundProfile(params);
+  const { machine, binding } = params;
+  const grant = grants.get(machine);
+  if (params.watchedOnly === true && (!grant || grant.binding !== binding)) throw new MachineError('MACHINE_NOT_FOUND');
+  if (!grant) return remote.snapshot(params, { bound: true });
+  const codes = { auth_required: 'MACHINE_AUTH_REQUIRED', host_key: 'MACHINE_HOST_KEY',
+    incompatible: 'MACHINE_INCOMPATIBLE', offline: 'MACHINE_OFFLINE', timeout: 'MACHINE_TIMEOUT',
+    invalid: 'MACHINE_INVALID_RESPONSE', disabled: 'MACHINE_NOT_FOUND' };
+  if (params.watchedOnly === true && ['auth_required','host_key','incompatible'].includes(watch.status(machine).state)) {
+    throw new MachineError(codes[watch.status(machine).state]);
+  }
+  const active = viewRequests.get(machine);
+  if (active?.grant === grant) return active.promise;
+  const view = { grant };
+  viewRequests.set(machine, view);
+  view.promise = watch.refresh(machine).then(status => {
+    if (grants.get(machine) !== grant || status.binding !== binding) throw new MachineError('MACHINE_NOT_FOUND');
+    if (!view.snapshot || status.state !== 'online') throw new MachineError(codes[status.state] || 'MACHINE_CLI_FAILED');
+    return view.snapshot;
+  }).finally(() => { if (viewRequests.get(machine) === view) viewRequests.delete(machine); });
+  return view.promise;
+}
+async function panelRead(params) {
+  const { machine, session, binding, pane_id, terminal_id } = params;
+  if (typeof pane_id !== 'string' || !pane_id || typeof terminal_id !== 'string' || !terminal_id) {
+    throw new MachineError('MACHINE_TARGET_INVALID');
+  }
+  const identity = { machine, session, binding };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 95000);
+  const options = { bound: true, signal: ctrl.signal };
+  async function stillSame(fresh) {
+    const result = await remote.snapshot(identity, { ...options, fresh });
+    if (!result.snapshot.panes.some(p => p.pane_id === pane_id && p.terminal_id === terminal_id)) {
+      throw new MachineError('MACHINE_TARGET_INVALID');
+    }
+  }
+  try {
+    await stillSame(false);
+    const result = await remote.read({ ...identity, pane_id, lines: params.lines, source: 'visible' }, options);
+    await stillSame(true);
+    return { ...result, terminal_id };
+  } catch (e) {
+    if (ctrl.signal.aborted) throw new MachineError('MACHINE_TIMEOUT');
+    throw e;
+  } finally { clearTimeout(timer); }
+}
+
 const remoteReads = new Map([
   ['herdr/remote-snapshot', remote.snapshot],
   ['herdr/remote-read', remote.read],
-  ['herdr/watch-set', setWatch]
+  ['herdr/watch-set', setWatch],
+  ['herdr/watch-snapshot', panelSnapshot],
+  ['herdr/watch-read', panelRead]
 ]);
 
 const handlers = {

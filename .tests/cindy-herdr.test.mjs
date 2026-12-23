@@ -4,6 +4,8 @@ import './cindy-herdr-panel.test.mjs';
 import './cindy-herdr-remote.test.mjs';
 import './cindy-herdr-watch.test.mjs';
 import './cindy-herdr-wiring.test.mjs';
+import './cindy-herdr-panel-multimachine.test.mjs';
+import './cindy-herdr-multimachine-integration.test.mjs';
 
 import net from 'node:net';
 import vm from 'node:vm';

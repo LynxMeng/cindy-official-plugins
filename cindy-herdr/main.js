@@ -764,7 +764,7 @@ function isLocal(machine) {
 async function remoteRequest(method, params, callId) {
   try {
     // Allow 10s each for local discovery and revalidation around the 30s remote command.
-    return await nodeRequest(method, params, callId, 55000);
+    return await nodeRequest(method, params, callId, method === 'herdr/watch-read' ? 110000 : 55000);
   } catch (error) {
     const match = String(error.message).match(/\bMACHINE_[A-Z_]+\b/);
     const code = match && machineMessages[match[0]] ? match[0] : 'MACHINE_CLI_FAILED';
@@ -772,6 +772,65 @@ async function remoteRequest(method, params, callId) {
     failure.machineCode = code;
     throw failure;
   }
+}
+
+function formatState(raw, workspaceId, remote) {
+  const snapshot = unwrapSnapshot(raw) || {};
+  const inWorkspace = row => workspaceId === undefined || row.workspace_id === workspaceId;
+  const workspaces = (snapshot.workspaces || []).filter(inWorkspace);
+  const tabs = (snapshot.tabs || []).filter(inWorkspace);
+  const panes = (snapshot.panes || []).filter(inWorkspace);
+  const agents = (snapshot.agents || []).filter(inWorkspace);
+  return {
+    ...(remote ? { machine: raw.machine, session: raw.session, truncated: raw.truncated, ...(raw.binding ? { binding: raw.binding } : {}) } : {}),
+    focused: snapshot.focused && inWorkspace(snapshot.focused) ? snapshot.focused : undefined,
+    workspaces: workspaces.map(function (workspace) {
+      return {
+        workspace_id: workspace.workspace_id,
+        label: workspace.label,
+        focused: workspace.focused,
+        pane_count: workspace.pane_count,
+        tab_count: workspace.tab_count,
+        active_tab_id: workspace.active_tab_id,
+        agent_status: workspace.agent_status
+      };
+    }),
+    tabs: tabs.map(function (tab) {
+      return {
+        tab_id: tab.tab_id,
+        workspace_id: tab.workspace_id,
+        label: tab.label,
+        focused: tab.focused,
+        pane_count: tab.pane_count
+      };
+    }),
+    panes: panes.map(function (pane) {
+      return {
+        ...(remote ? { terminal_id: pane.terminal_id } : {}),
+        pane_id: pane.pane_id,
+        workspace_id: pane.workspace_id,
+        tab_id: pane.tab_id,
+        label: pane.label || null,
+        title: pane.terminal_title_stripped || pane.terminal_title || null,
+        agent: pane.agent || null,
+        agent_status: pane.agent_status || 'unknown',
+        cwd: pane.cwd,
+        focused: pane.focused
+      };
+    }),
+    agents: agents.map(function (agent) {
+      return {
+        ...(remote ? { terminal_id: agent.terminal_id, name: agent.name } : {}),
+        agent: agent.agent,
+        pane_id: agent.pane_id,
+        workspace_id: agent.workspace_id,
+        tab_id: agent.tab_id,
+        agent_status: agent.agent_status || 'unknown',
+        title: agent.terminal_title_stripped || agent.terminal_title || null,
+        cwd: agent.cwd
+      };
+    })
+  };
 }
 
 const tools = {
@@ -789,62 +848,7 @@ const tools = {
     const raw = remote
       ? await remoteRequest('herdr/remote-snapshot', { machine: args.machine, workspace_id: args.workspace_id }, args.__callId)
       : await herdrCall('session.snapshot', {}, args.__callId);
-    const snapshot = unwrapSnapshot(raw) || {};
-    const inWorkspace = row => args.workspace_id === undefined || row.workspace_id === args.workspace_id;
-    const workspaces = (snapshot.workspaces || []).filter(inWorkspace);
-    const tabs = (snapshot.tabs || []).filter(inWorkspace);
-    const panes = (snapshot.panes || []).filter(inWorkspace);
-    const agents = (snapshot.agents || []).filter(inWorkspace);
-    return {
-      ...(remote ? { machine: raw.machine, session: raw.session, truncated: raw.truncated } : {}),
-      focused: snapshot.focused && inWorkspace(snapshot.focused) ? snapshot.focused : undefined,
-      workspaces: workspaces.map(function (workspace) {
-        return {
-          workspace_id: workspace.workspace_id,
-          label: workspace.label,
-          focused: workspace.focused,
-          pane_count: workspace.pane_count,
-          tab_count: workspace.tab_count,
-          active_tab_id: workspace.active_tab_id,
-          agent_status: workspace.agent_status
-        };
-      }),
-      tabs: tabs.map(function (tab) {
-        return {
-          tab_id: tab.tab_id,
-          workspace_id: tab.workspace_id,
-          label: tab.label,
-          focused: tab.focused,
-          pane_count: tab.pane_count
-        };
-      }),
-      panes: panes.map(function (pane) {
-        return {
-          ...(remote ? { terminal_id: pane.terminal_id } : {}),
-          pane_id: pane.pane_id,
-          workspace_id: pane.workspace_id,
-          tab_id: pane.tab_id,
-          label: pane.label || null,
-          title: pane.terminal_title_stripped || pane.terminal_title || null,
-          agent: pane.agent || null,
-          agent_status: pane.agent_status || 'unknown',
-          cwd: pane.cwd,
-          focused: pane.focused
-        };
-      }),
-      agents: agents.map(function (agent) {
-        return {
-          ...(remote ? { terminal_id: agent.terminal_id, name: agent.name } : {}),
-          agent: agent.agent,
-          pane_id: agent.pane_id,
-          workspace_id: agent.workspace_id,
-          tab_id: agent.tab_id,
-          agent_status: agent.agent_status || 'unknown',
-          title: agent.terminal_title_stripped || agent.terminal_title || null,
-          cwd: agent.cwd
-        };
-      })
-    };
+    return formatState(raw, args.workspace_id, remote);
   },
 
   async herdr_read(args) {
@@ -1305,6 +1309,13 @@ async function handlePanelRequest(request) {
   }
   const action = request.action;
   if (action === 'machineProfiles') return remoteRequest('herdr/watch-profiles', {});
+  if (action === 'machineRefresh' || action === 'machineReadPane') {
+    const id = { machine: request.machineId, session: request.sessionId, binding: request.binding };
+    if (action === 'machineReadPane') return remoteRequest('herdr/watch-read', {
+      ...id, pane_id: request.paneId, terminal_id: request.terminalId, lines: request.lines
+    });
+    return formatState(await remoteRequest('herdr/watch-snapshot', { ...id, watchedOnly: request.watchedOnly === true }), undefined, true);
+  }
   if (action === 'machineWatchSet') {
     return remoteRequest('herdr/watch-set', { machine: request.machineId, session: request.sessionId,
       binding: request.binding, enabled: request.enabled, automation: request.automation });

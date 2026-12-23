@@ -76,3 +76,20 @@ test('local panel mutations reject new qualified remote identities at the main b
   }
   assert.ok(!h.calls.some(x=>/herdr\/request|tmux\/send/.test(x.method)));
 });
+test('panel translates only known read-only actions and preserves all selector components', async () => {
+  const h = host();
+  h.box.cindy.node.request = async ({ method, params }) => {
+    h.calls.push({ method, params });
+    return { ok:true, result: { machine: params.machine, session:params.session,binding:params.binding,snapshot:{},truncated:false } };
+  };
+  const id = {machineId:'A',sessionId:'session',binding:'binding'};
+  const snap=await h.box.handlePanelRequest({action:'machineRefresh', ...id, watchedOnly:true});
+  assert.equal(snap.machine,'A'); assert.equal(snap.binding,id.binding);
+  const r=await h.box.handlePanelRequest({action:'machineReadPane', ...id, paneId:'p1',terminalId:'t1',text:'not-sent'});
+  assert.equal(r.machine,'A');
+  const last=h.calls.at(-1);
+  assert.equal(last.method,'herdr/watch-read');
+  assert.equal(last.params.terminal_id,'t1');
+  assert.equal(last.params.session,'session');
+  assert.ok(!('text' in last.params));
+});

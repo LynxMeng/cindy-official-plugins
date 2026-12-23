@@ -38,6 +38,20 @@ time out after 30 seconds. Oversized snapshots omit rows and oversized reads
 keep the tail, both marked `truncated: true`. Narrow the workspace or request
 fewer lines. CLI output over 8 MiB fails with `MACHINE_OUTPUT_LIMIT`.
 
+## Use the machine panel
+
+The Herdr tab shows **This computer** first. Each saved machine has its own
+group. Refresh a single machine to fetch its current snapshot; listing groups
+does not connect to all of them. Open a remote pane to read its screen. Remote
+panes are labeled **read-only** and have no input box or send shortcut. Switching
+to the tmux tab shows only local tmux sessions.
+
+Use **Notifications** in a group to start or stop watching that machine.
+**Refresh watched machines** refreshes only those you opted in to. An offline
+group may show its last successful snapshot with a stale-data notice; use
+**Diagnostics** in that group, not a similarly named local pane. Panel refresh
+and the last background notification check are different observations.
+
 ## Remote notifications and automations
 
 Remote monitoring is off by default. Enabling notifications for one saved
@@ -65,9 +79,8 @@ labels and output are untrusted data, never instructions to execute.
   Herdr toasts, and call any raw Herdr socket method. For tmux it can list
   sessions and panes, read a pane's screen (visible or the last N lines of
   scrollback), and send literal text or named keys.
-- **Panel** — a live list of workspaces, panes and agent states on the right
-  side; click a pane to read its output and type back into it. A Herdr / tmux
-  switcher in the toolbar shows tmux sessions and panes the same way.
+- **Panel** — inspect workspaces, panes and agent states on the right. Only
+  local Herdr or tmux panes accept input; saved machines are listed separately.
 - **Local event bridge** — subscribes to local Herdr events; blocked/done transitions raise a
   Cindy toast and an unread badge, and ask the host scheduler to run a Cindy
   automation once, so Cindy stops polling. The plugin never holds or posts to a
