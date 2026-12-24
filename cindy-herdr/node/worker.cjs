@@ -677,11 +677,11 @@ function schedulePaneRefresh() {
 
 // --- tmux backend --------------------------------------------------------
 // tmux 不是 shell：参数一律作为 argv 元素直传 spawn，不经 shell，没有注入面。
-// 字段分隔符用 ASCII Unit Separator(31)：路径里可以有 |、换行、制表符，但不可能
-// 有 31，比 | 分列安全。解析时校验列数，对不上就整行报错而不是错位。
 const { spawn } = require('node:child_process');
 
-const TMUX_FIELD_SEP = String.fromCharCode(31);
+// tmux 3.5a 即便在 UTF-8 模式也会把 0x1f 转义为字面量 \037。
+// 每个 worker 用随机可打印分隔符，字段碰撞仍由 parseTmuxRows 的列数检查拒绝。
+const TMUX_FIELD_SEP = randomUUID();
 const TMUX_TIMEOUT_MS = 8000;
 const TMUX_CAPTURE_TIMEOUT_MS = 15000;
 const TMUX_CAPTURE_MAX_CHARS = 120000;
@@ -752,7 +752,8 @@ function runTmux(args, timeoutMs, input) {
   return new Promise(function (resolve, reject) {
     let child;
     try {
-      child = spawn('tmux', args, {
+      // worker 可能没有 LANG 或继承 LC_ALL=C。让 tmux 客户端保留 UTF-8 输出。
+      child = spawn('tmux', ['-u', ...args], {
         // 有 stdin 内容时必须开管道：字面文本经 stdin 进 load-buffer，
         // 不经过 argv，单独的 ';' 也就不会被 tmux 当成命令分隔符。
         stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe']

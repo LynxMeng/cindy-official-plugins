@@ -11,7 +11,7 @@ import './cindy-herdr-bridge.test.mjs';
 import net from 'node:net';
 import vm from 'node:vm';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -1535,6 +1535,51 @@ test('reconnecting reconciles blocked and done once even without live events dur
   });
 });
 
+
+// Emulate the two observed tmux output transformations without a system tmux
+// or access to a developer's sessions. Use the actual -F formats from the worker.
+function fixtureTmux() {
+  const args = process.argv.slice(2);
+  const utf8 = args[0] === '-u';
+  if (utf8) args.shift();
+  if (args[0] === 'capture-pane') return console.log(utf8 ? '中文_画面' : '_____');
+  const fields = {
+    session_name: '工作_区', session_windows: '1', session_attached: '0', session_created: '123',
+    window_index: '0', pane_index: '1', pane_id: '%7', window_name: '开发|测试',
+    pane_title: '标题_1', pane_current_path: '/tmp/a_b', pane_active: '1'
+  };
+  let line = args.at(-1).replace(/#\{(\w+)\}/g, (_, name) => fields[name] ?? '0');
+  if (process.env.FIXTURE_ESCAPE) line = line.replaceAll('\x1f', '\\037');
+  if (!utf8) line = line.replace(/[^ -~]/g, '_');
+  if (args.includes('malformed')) line = 'bad row';
+  console.log(line);
+}
+
+for (const escaped of [false, true]) {
+  test('tmux preserves UTF-8 and column boundaries with ' + (escaped ? 'escaped controls' : 'C locale'),
+    { skip: process.platform === 'win32' && 'POSIX executable fixture' }, async t => {
+      const dir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'herdr-tmux-'));
+      t.after(() => fsPromises.rm(dir, { recursive: true, force: true }));
+      await fsPromises.writeFile(path.join(dir, 'tmux'), '#!' + process.execPath + '\n(' + fixtureTmux + ')()', { mode: 0o700 });
+      const requests = [['sessions'], ['panes', { session: '工作_区' }], ['capture', { target: '%7' }],
+        ['panes', { session: 'malformed' }]];
+      const output = execFileSync(process.execPath, [path.join(root, 'cindy-herdr/node/worker.cjs')], {
+        env: { PATH: dir, HOME: dir, LC_ALL: 'C', FIXTURE_ESCAPE: escaped ? '1' : '' },
+        input: requests.map(([op, params], id) => JSON.stringify({ jsonrpc: '2.0', id, method: 'tmux/' + op, params })).join('\n') + '\n',
+        encoding: 'utf8', timeout: 10000
+      });
+      const [sessions, panes, capture, malformed] = output.trim().split('\n').map(JSON.parse).sort((a, b) => a.id - b.id);
+      assert.deepEqual(sessions.result?.sessions, [{ name: '工作_区', windows: 1, attached: false, created: 123 }]);
+      const pane = panes.result?.panes[0];
+      assert.equal(pane?.target, '工作_区:0.1');
+      assert.equal(pane.pane_id, '%7');
+      assert.equal(pane.window_name, '开发|测试');
+      assert.equal(pane.path, '/tmp/a_b');
+      assert.equal(pane.title, '标题_1');
+      assert.equal(capture.result?.text, '中文_画面');
+      assert.match(malformed.error.message, /列数不符/);
+    });
+}
 
 test('tmux key names are validated against the keys tmux recognises', async () => {
   const dir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'herdr-keys-'));
